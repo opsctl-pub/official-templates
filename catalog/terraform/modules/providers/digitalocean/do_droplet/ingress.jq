@@ -279,10 +279,16 @@ def native_plan:
           and $compute[0].change.actions == ["delete"]
           and all($protection[]; .change.actions == ["no-op"]))
     elif $scope.purpose == "retire_remaining" then
+      $scope.intent.verified_absent_primary_id as $primary
       require(($compute | length) == 0 and ($protection | length) <= 1
           and all($protection[]; .change.actions == ["delete"]
-            and (.change.before.droplet_ids // [] | length) == 0
-            and (.change.before.tags // [] | length) == 0))
+            and (.change.before.droplet_ids as $attachments | $attachments == []
+              or (($attachments | type) == "array" and ($attachments | length) == 1
+                and ($attachments[0] | type) == "number"
+                and ($primary | type == "string" and test("^[1-9][0-9]{0,15}$")
+                  and tonumber <= 9007199254740991)
+                and $attachments[0] == ($primary | tonumber)))
+            and (.change.before.tags == null or .change.before.tags == [])))
     else error("native purpose") end
   | true;
 

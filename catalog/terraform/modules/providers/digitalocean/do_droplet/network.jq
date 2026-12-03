@@ -130,7 +130,12 @@ def policy($id):
       and (.meta.total | type == "number") and .meta.total == (.firewalls | length)
       and (.links // {} | type == "object") and (.links.pages // {} | type == "object") and (.links.pages.next | not))
   | .firewalls | require((map(.id) | unique | length) == length)
-  | map(require((.id | uuid) and .status == "succeeded" and .pending_changes == [] and .tags == [])
+  | map(require((.id | uuid) and (.status == "waiting" or .status == "succeeded") and .tags == [])
+      | require(.pending_changes | type == "array" and length <= 1000
+          and all(.[]; exact(["droplet_id", "removing", "status"])
+            and (.droplet_id | type == "number" and floor == . and . > 0 and . <= 9007199254740991)
+            and (.removing | type == "boolean")
+            and (.status == "waiting" or .status == "succeeded")))
       | require(.droplet_ids | type == "array" and length > 0 and length <= 1000 and unique_rows
           and all(.[]; type == "number" and floor == . and . > 0 and . <= 9007199254740991)
           and index($id | tonumber) != null)

@@ -228,10 +228,10 @@ has_credentials || finish unknown credentials_unavailable
 [ "$action" = creation ] || configure_ingress
 while :; do
     creation_read firewall "$work/group" \
-        '^aws: \[ERROR\]: An error occurred \(InvalidGroup\.NotFound\) when calling the DescribeSecurityGroups operation:' \
+        '\(InvalidGroup\.NotFound\)' \
         describe-security-groups --group-ids "$firewall"
     creation_read instance "$work/instance" \
-        '^aws: \[ERROR\]: An error occurred \(InvalidInstanceID\.NotFound\) when calling the DescribeInstances operation:' \
+        '\(InvalidInstanceID\.NotFound\)' \
         describe-instances --instance-ids "$instance"
     [ "$(wc -c < "$work/group")" -le 262144 ] && [ "$(wc -c < "$work/instance")" -le 262144 ] \
         || finish unknown response_too_large
