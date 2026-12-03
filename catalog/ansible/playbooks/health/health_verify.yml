@@ -30,7 +30,7 @@
             printf 'OPERATION_STEP={"name":"health:start","status":"running","metadata":{"display_name":"Check health","mode":"http","url":"%s"}}\n' "{{ resolved_health_url }}"
           args:
             executable: /bin/sh
-          when: resolved_health_mode == 'http'
+          when: resolved_health_mode == 'http' and resolved_health_target_kind != 'provider_load_balancer'
 
         - name: Validate direct HTTP assertion inputs
           assert:
@@ -58,7 +58,7 @@
               - "{{ health_host }}"
               - "{{ health_port }}"
               - "{{ health_path }}"
-              - "{{ health_url }}"
+              - "{{ resolved_health_url if resolved_health_target_kind == 'provider_load_balancer' else health_url }}"
               - "{{ resolved_health_target_kind }}"
           args:
             chdir: /tmp
@@ -66,6 +66,13 @@
           when: resolved_health_mode == 'http' and resolved_health_target_kind in ['wireguard', 'provider_load_balancer']
           failed_when: _explicit_health_target.rc != 0
           register: _explicit_health_target
+
+        - name: Report load balancer HTTP check started
+          ansible.builtin.debug:
+            msg: >-
+              OPERATION_STEP={{ {'name': 'health:start', 'status': 'running', 'metadata': {
+                'display_name': 'Check health', 'mode': 'http', 'url': resolved_health_url}} | to_json }}
+          when: resolved_health_mode == 'http' and resolved_health_target_kind == 'provider_load_balancer'
 
         - name: Check HTTP health endpoint
           ansible.builtin.command:
