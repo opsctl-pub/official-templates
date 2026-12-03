@@ -40,7 +40,7 @@ def valid_state($request):
   and (.managed_private_rules | type == "array" and length <= 64 and all(.[]; private_rule) and unique_rows)
   and all(.managed_rules[]; . as $r | any($request.managed_rules[]; . == $r))
   and all(.managed_private_rules[]; . as $r | any($request.managed_private_rules[]; . == $r));
-def request:
+def ordinary_request:
   . as $r
   | require(exact(["format_version", "action", "provider_instance_id", "firewall_id", "region",
       "ssh_port", "managed_rules", "managed_private_rules"]
@@ -86,6 +86,42 @@ def request:
           and .preserved_policy.attached_instance_ids == [.provider_instance_id]
           and (.preserved_policy.fingerprint | type == "string" and test("^[0-9a-f]{64}$")))
     end;
+
+def balancer_rule:
+  exact(["protocol","port","load_balancer_id"]) and .protocol == "tcp" and (.port | port)
+  and (.load_balancer_id | type == "string" and test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"));
+def request:
+  if has("managed_load_balancer_rules") | not then ordinary_request
+  else
+    . as $r
+    | require((.managed_load_balancer_rules | type == "array" and length == 1 and all(.[]; balancer_rule))
+        and (.action == "observe" or .action == "change"))
+    | .managed_load_balancer_rules[0] as $peer
+    | require($peer.port != .ssh_port
+        and all((.managed_rules + .managed_private_rules)[]; .protocol != "tcp" or .port != $peer.port))
+    | if .action == "observe" then
+        require(del(.managed_load_balancer_rules) | ordinary_request | true)
+      else
+        require(exact(["format_version","action","provider_instance_id","firewall_id","region","ssh_port",
+          "managed_rules","managed_private_rules","managed_load_balancer_rules","step","expected_before",
+          "expected_after","preserved_policy","expected_before_fingerprint"]))
+        | require(del(.managed_load_balancer_rules,.expected_before_fingerprint,.step,.expected_before,
+                      .expected_after,.preserved_policy) | .action = "observe" | ordinary_request | true)
+        | require(.step | exact(["action","rule"]) and (.action == "add" or .action == "remove") and .rule == $peer)
+        | require(all([.expected_before,.expected_after][];
+            del(.managed_load_balancer_rules) | valid_state($r)))
+        | require((.expected_before | state) == (.expected_after | state))
+        | require(if .step.action == "add" then
+            (.expected_before.managed_load_balancer_rules // []) == []
+            and .expected_after.managed_load_balancer_rules == [$peer]
+          else .expected_before.managed_load_balancer_rules == [$peer]
+            and (.expected_after.managed_load_balancer_rules // []) == [] end)
+        | require(.expected_before_fingerprint | type == "string" and test("^[0-9a-f]{64}$"))
+        | require(.preserved_policy | preserved_policy)
+        | require(.preserved_policy.attached_firewall_ids == [.firewall_id]
+            and .preserved_policy.attached_instance_ids == [.provider_instance_id])
+      end
+  end;
 
 # Python's historical compact/sorted ASCII JSON defines the existing fingerprints.
 def hex_digit: "0123456789abcdef"[.:.+1];
@@ -171,9 +207,9 @@ def policy_rule($direction):
 def overlaps($rule; $candidate):
   $rule.protocol == $candidate.protocol and $rule.port_start != null
   and $rule.port_start <= $candidate.port and $rule.port_end >= $candidate.port;
-def managed_source($raw; $source):
-  $raw.sources.addresses == [$source]
-  and all(["droplet_ids", "tags", "load_balancer_uids", "kubernetes_ids"][];
+def managed_source($raw; $field; $source):
+  $raw.sources[$field] == [$source]
+  and all((["addresses","droplet_ids","tags","load_balancer_uids","kubernetes_ids"] - [$field])[];
       . as $key | ($raw.sources[$key] // []) == []);
 def projection($r; $firewall; $page):
   $firewall | require(type == "object" and .id == $r.firewall_id
@@ -190,26 +226,32 @@ def projection($r; $firewall; $page):
   | require(.name | bounded_text)
   | require(.inbound_rules | type == "array" and length <= 100)
   | require(.outbound_rules | type == "array" and length <= 100)
-  | reduce .inbound_rules[] as $raw ({public:[], private:[], unrelated:[], raw:[]};
+  | reduce .inbound_rules[] as $raw ({public:[], private:[], balancer:[], unrelated:[], raw:[]};
       ($raw | policy_rule("sources")) as $rule
       | [$r.managed_private_rules[] | select(overlaps($rule;.))] as $private
       | [$r.managed_rules[] | select(overlaps($rule;.))] as $public
-      | if ($private | length) > 0 then
+      | [($r.managed_load_balancer_rules // [])[] | select(overlaps($rule;.) and
+          (.load_balancer_id as $id | ($raw.sources.load_balancer_uids // []) | index($id) != null))] as $balancer
+      | if ($balancer | length) > 0 then
+          require($rule.port_start == $rule.port_end and $raw.ports == ($rule.port_start | tostring)
+            and managed_source($raw;"load_balancer_uids";$balancer[0].load_balancer_id))
+          | .balancer += $balancer
+        elif ($private | length) > 0 then
           require($rule.port_start == $rule.port_end and $raw.ports == ($rule.port_start | tostring))
-          | [$private[] | select(managed_source($raw;.source_addresses[0]))] as $matches
+          | [$private[] | select(managed_source($raw;"addresses";.source_addresses[0]))] as $matches
           | require(($matches | length) == 1) | .private += [$matches[0] | private_key]
         elif ($public | length) > 0 and $rule.port_start == $rule.port_end
-             and $raw.ports == ($rule.port_start | tostring) and managed_source($raw;"0.0.0.0/0") then
+             and $raw.ports == ($rule.port_start | tostring) and managed_source($raw;"addresses";"0.0.0.0/0") then
           .public += [[$rule.protocol,$rule.port_start]]
         else .unrelated += [$rule] | .raw += [$raw] end)
-  | require((.public | unique_rows) and (.private | unique_rows))
+  | require((.public | unique_rows) and (.private | unique_rows) and (.balancer | unique_rows))
   | . as $classified
   | ($firewall.outbound_rules | map(policy_rule("destinations")) | canonical_sort) as $outbound
   | {id:$r.firewall_id, instance:$r.provider_instance_id, name:$firewall.name,
       unrelated_ingress:($classified.unrelated | canonical_sort), outbound:$outbound,
       tags:[], attachments:[$r.firewall_id], raw_unrelated_ingress:($classified.raw | canonical_sort),
       raw_outbound:($firewall.outbound_rules | canonical_sort)} as $policy
-  | {policy:$policy, public:($classified.public | sort), private:($classified.private | sort),
+  | {policy:$policy, public:($classified.public | sort), private:($classified.private | sort), balancer:$classified.balancer,
       settled:($firewall.status == "succeeded" and $firewall.pending_changes == [])};
 def observation($r; $p; $digest; $fingerprint; $observed):
   {provider_instance_id:$r.provider_instance_id, firewall_id:$r.firewall_id,
@@ -219,7 +261,8 @@ def observation($r; $p; $digest; $fingerprint; $observed):
    preserved_policy:{name:$p.policy.name, unrelated_ingress:$p.policy.unrelated_ingress,
       outbound:$p.policy.outbound, attached_firewall_ids:[$r.firewall_id],
       attached_instance_ids:[$r.provider_instance_id], fingerprint:$digest},
-   observed_at:$observed, observation_complete:true};
+   observed_at:$observed, observation_complete:true}
+  + (if ($p.balancer | length) > 0 then {load_balancer_rules:$p.balancer} else {} end);
 
 # Native policy runs without HTTP or credentials. Generic address/action and
 # identity bounds are enforced by Runner; attribute meaning stays in this module.
@@ -308,6 +351,7 @@ elif $mode == "policy" then $projection[0].policy | canonical
 elif $mode == "fingerprint" then
   ([$digest, $projection[0].public]
     + (if ($request[0].managed_private_rules | length) > 0 then [$projection[0].private] else [] end)
+    + (if $request[0] | has("managed_load_balancer_rules") then [$projection[0].balancer] else [] end)
     + [$projection[0].settled]) | canonical
 elif $mode == "observation" then observation($request[0]; $projection[0]; $digest; $fingerprint; $observed)
 elif $mode == "creation_state" then
@@ -318,10 +362,13 @@ elif $mode == "creation_state" then
 elif $mode == "change_state" then
   $request[0] as $r | $projection[0] as $p
   | if ($p.settled | not) then "pending"
-    elif {public:$p.public,private:$p.private} == ($r.expected_after | state) then "after"
-    elif {public:$p.public,private:$p.private} == ($r.expected_before | state) then "before"
+    elif {public:$p.public,private:$p.private} == ($r.expected_after | state)
+         and $p.balancer == ($r.expected_after.managed_load_balancer_rules // []) then "after"
+    elif {public:$p.public,private:$p.private} == ($r.expected_before | state)
+         and $p.balancer == ($r.expected_before.managed_load_balancer_rules // []) then "before"
     else "conflict" end
 elif $mode == "payload" then
   $request[0].step.rule | {inbound_rules:[{protocol,ports:(.port | tostring),
-      sources:{addresses:(.source_addresses // ["0.0.0.0/0"])}}]}
+      sources:(if has("load_balancer_id") then {load_balancer_uids:[.load_balancer_id]}
+               else {addresses:(.source_addresses // ["0.0.0.0/0"])} end)}]}
 else error("mode") end

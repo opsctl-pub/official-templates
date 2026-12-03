@@ -35,11 +35,11 @@
         - name: Validate direct HTTP assertion inputs
           assert:
             that:
-              - resolved_health_target_kind in ['loopback', 'wireguard']
+              - resolved_health_target_kind in ['loopback', 'wireguard', 'provider_load_balancer']
               - resolved_http_policy in ['exact', 'response']
               - resolved_http_policy != 'response' or (expected_status | default(none) is none and body_contains | default(none) is none)
               - >-
-                (resolved_health_target_kind == 'wireguard') or
+                (resolved_health_target_kind in ['wireguard', 'provider_load_balancer']) or
                 (resolved_health_url is match('^https?://127\\.0\\.0\\.1:[0-9]+/.*$'))
               - resolved_http_policy == 'response' or resolved_expected_status >= 100
               - resolved_http_policy == 'response' or resolved_expected_status <= 599
@@ -49,7 +49,7 @@
             fail_msg: "HTTP health endpoint settings are invalid"
           when: resolved_health_mode == 'http'
 
-        - name: Validate WireGuard HTTP target
+        - name: Validate explicit HTTP target
           ansible.builtin.command:
             argv:
               - python3
@@ -59,12 +59,13 @@
               - "{{ health_port }}"
               - "{{ health_path }}"
               - "{{ health_url }}"
+              - "{{ resolved_health_target_kind }}"
           args:
             chdir: /tmp
           changed_when: false
-          when: resolved_health_mode == 'http' and resolved_health_target_kind == 'wireguard'
-          failed_when: _wireguard_health_target.rc != 0
-          register: _wireguard_health_target
+          when: resolved_health_mode == 'http' and resolved_health_target_kind in ['wireguard', 'provider_load_balancer']
+          failed_when: _explicit_health_target.rc != 0
+          register: _explicit_health_target
 
         - name: Check HTTP health endpoint
           ansible.builtin.command:
@@ -119,7 +120,7 @@
 
         - name: Report TCP connection check passed
           shell: |
-            printf 'OPERATION_STEP={"name":"health:complete","status":"completed","metadata":{"display_name":"Health check passed","mode":"tcp_connect","host":"%s","port":"%s"}}\n' "{{ health_host }}" "{{ health_port }}"
+            printf 'OPERATION_STEP={"name":"health:complete","status":"completed","metadata":{"display_name":"%s","mode":"tcp_connect","host":"%s","port":"%s"}}\n' "{{ 'TCP connection only' if resolved_health_target_kind == 'provider_load_balancer' else 'Health check passed' }}" "{{ health_host }}" "{{ health_port }}"
           args:
             executable: /bin/sh
           when: resolved_health_mode == 'tcp_connect'

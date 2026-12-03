@@ -165,9 +165,15 @@ if [ "$action" = creation ]; then
 fi
 read_policy || finish unknown policy_unavailable
 if [ "$action" = observe ]; then finish complete ''; fi
+peer_policy=$(jq -r 'if has("managed_load_balancer_rules") then .preserved_policy.fingerprint else "" end' "$work/request")
+[ -z "$peer_policy" ] || [ "$digest" = "$peer_policy" ] || finish rejected policy_conflict
 state=$(q change_state -r 2> "$work/error") || finish rejected request_invalid
 [ "$state" != after ] || finish complete ''
 [ "$state" = before ] || finish rejected policy_conflict
+if [ -n "$peer_policy" ]; then
+    before_fingerprint=$(jq -r .expected_before_fingerprint "$work/request")
+    [ "$fingerprint" = "$before_fingerprint" ] || finish rejected policy_conflict
+fi
 q payload -ce > "$work/payload" 2> "$work/error" || finish rejected request_invalid
 step=$(jq -r .step.action "$work/request")
 if [ "$step" = add ]; then method=POST; else method=DELETE; fi
@@ -178,6 +184,7 @@ case $(cat "$work/status") in
 esac
 while wait_next; do
     read_policy || finish unknown write_outcome_unknown
+    [ -z "$peer_policy" ] || [ "$digest" = "$peer_policy" ] || finish unknown write_outcome_unknown
     state=$(q change_state -r 2> "$work/error") || finish unknown write_outcome_unknown
     [ "$state" != after ] || finish complete ''
     case $state in before|pending) : ;; *) finish unknown write_outcome_unknown ;; esac

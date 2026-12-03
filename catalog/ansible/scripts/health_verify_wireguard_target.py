@@ -8,6 +8,8 @@ try:
     port = int(port_raw)
     if str(address) != host or not 1 <= port <= 65535:
         raise ValueError
+    if sys.argv[5:] == ["provider_load_balancer"] and (address.version != 4 or not address.is_global):
+        raise ValueError
     if (
         not path.startswith('/')
         or path.startswith('//')
