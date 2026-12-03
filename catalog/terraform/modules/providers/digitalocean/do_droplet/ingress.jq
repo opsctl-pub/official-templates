@@ -304,9 +304,11 @@ elif $mode == "fingerprint" then
     + (if ($request[0].managed_private_rules | length) > 0 then [$projection[0].private] else [] end)
     + [$projection[0].settled]) | canonical
 elif $mode == "observation" then observation($request[0]; $projection[0]; $digest; $fingerprint; $observed)
-elif $mode == "creation" then
-  $projection[0].settled and $projection[0].public == ($request[0] | state | .public)
-  and $projection[0].private == ($request[0] | state | .private)
+elif $mode == "creation_state" then
+  $projection[0] as $p | ($request[0] | state) as $desired | $firewall[0].firewall as $f
+  | if {public:$p.public, private:$p.private} != $desired or $p.policy.unrelated_ingress != [] then "mismatch"
+    elif $f.status == "failed" or any($f.pending_changes[]; .status == "failed") then "failed"
+    else "ready" end
 elif $mode == "change_state" then
   $request[0] as $r | $projection[0] as $p
   | if ($p.settled | not) then "pending"

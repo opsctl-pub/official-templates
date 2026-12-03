@@ -86,7 +86,6 @@ else
     firewall=$(jq -r .firewall_id "$work/request")
     action=$(jq -r .action "$work/request")
 fi
-if [ "$action" = creation ]; then deadline=$(( $(date +%s) + 360 )); fi
 if [ -z "${DIGITALOCEAN_TOKEN:-}" ] || \
     ! printf '%s' "$DIGITALOCEAN_TOKEN" | jq -Rse 'length > 0 and length <= 4096 and (explode | all(.[]; . >= 33 and . <= 126))' > /dev/null; then
     finish unknown credentials_unavailable
@@ -146,11 +145,20 @@ wait_next() {
 read_policy || finish unknown policy_unavailable
 if [ "$action" = observe ]; then finish complete ''; fi
 if [ "$action" = creation ]; then
-    while ! q creation -e > /dev/null 2> "$work/error"; do
-        wait_next || finish unknown ingress_not_ready
-        read_policy || finish unknown policy_unavailable
-    done
-    finish complete ''
+    state=$(q creation_state -r 2> "$work/error") || finish unknown ingress_not_ready
+    case "$state" in
+        ready) finish complete '' ;;
+        failed)
+            original_policy=$digest
+            jq -cn --arg instance "$instance" '{droplet_ids: [($instance | tonumber)]}' \
+                > "$work/payload" 2> "$work/error" || finish unknown firewall_apply_failed
+            http POST "firewalls/$firewall/droplets" "$work/write" || :
+            read_policy || finish unknown firewall_apply_failed
+            state=$(q creation_state -r 2> "$work/error") || finish unknown firewall_apply_failed
+            [ "$digest" = "$original_policy" ] && [ "$state" = ready ] || finish unknown firewall_apply_failed
+            finish complete '' ;;
+        *) finish unknown ingress_not_ready ;;
+    esac
 fi
 state=$(q change_state -r 2> "$work/error") || finish rejected request_invalid
 [ "$state" != after ] || finish complete ''
