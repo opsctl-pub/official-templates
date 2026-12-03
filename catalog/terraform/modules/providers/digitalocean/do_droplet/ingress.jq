@@ -279,7 +279,7 @@ def native_plan:
           and $compute[0].change.actions == ["delete"]
           and all($protection[]; .change.actions == ["no-op"]))
     elif $scope.purpose == "retire_remaining" then
-      $scope.intent.verified_absent_primary_id as $primary
+      $scope.intent.verified_absent_primary_id as $primary |
       require(($compute | length) == 0 and ($protection | length) <= 1
           and all($protection[]; .change.actions == ["delete"]
             and (.change.before.droplet_ids as $attachments | $attachments == []
