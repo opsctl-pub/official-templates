@@ -142,24 +142,29 @@ wait_next() {
     [ "$((deadline - $(date +%s)))" -gt 2 ] || return 1
     sleep 2
 }
+if [ "$action" = creation ]; then
+    repair_policy=
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        if read_policy && state=$(q creation_state -r 2> "$work/error"); then
+            if [ "$state" = ready ] && { [ -z "$repair_policy" ] || [ "$digest" = "$repair_policy" ]; }; then
+                finish complete ''
+            fi
+            if [ "$state" = failed ] && [ -z "$repair_policy" ]; then
+                jq -cn --arg instance "$instance" '{droplet_ids: [($instance | tonumber)]}' \
+                    > "$work/payload" 2> "$work/error" || finish unknown ingress_not_ready
+                [ "$(date +%s)" -lt "$deadline" ] || break
+                repair_policy=$digest
+                http POST "firewalls/$firewall/droplets" "$work/write" || :
+                continue
+            fi
+        fi
+        wait_next || break
+    done
+    [ -z "$repair_policy" ] || finish unknown firewall_apply_failed
+    finish unknown ingress_not_ready
+fi
 read_policy || finish unknown policy_unavailable
 if [ "$action" = observe ]; then finish complete ''; fi
-if [ "$action" = creation ]; then
-    state=$(q creation_state -r 2> "$work/error") || finish unknown ingress_not_ready
-    case "$state" in
-        ready) finish complete '' ;;
-        failed)
-            original_policy=$digest
-            jq -cn --arg instance "$instance" '{droplet_ids: [($instance | tonumber)]}' \
-                > "$work/payload" 2> "$work/error" || finish unknown firewall_apply_failed
-            http POST "firewalls/$firewall/droplets" "$work/write" || :
-            read_policy || finish unknown firewall_apply_failed
-            state=$(q creation_state -r 2> "$work/error") || finish unknown firewall_apply_failed
-            [ "$digest" = "$original_policy" ] && [ "$state" = ready ] || finish unknown firewall_apply_failed
-            finish complete '' ;;
-        *) finish unknown ingress_not_ready ;;
-    esac
-fi
 state=$(q change_state -r 2> "$work/error") || finish rejected request_invalid
 [ "$state" != after ] || finish complete ''
 [ "$state" = before ] || finish rejected policy_conflict
