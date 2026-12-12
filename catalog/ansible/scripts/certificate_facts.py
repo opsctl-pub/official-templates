@@ -443,7 +443,7 @@ def gateway_inventory():
         labels = row["labels"] or {}
         if not isinstance(labels, dict) or not isinstance(row["mounts"], list):
             raise ValueError("container ownership unavailable")
-        words = [row["name"], row["image"], row["path"]]
+        words = [row["name"], row["image"].rsplit("/", 1)[-1], row["path"]]
         for key in ("entrypoint", "cmd", "args"):
             values = row[key] or []
             if not isinstance(values, list) or any(not isinstance(item, str) for item in values):
