@@ -449,7 +449,10 @@ def gateway_inventory():
             if not isinstance(values, list) or any(not isinstance(item, str) for item in values):
                 raise ValueError("container arguments unavailable")
             words.extend(values)
-        words.extend(str(key) + "=" + str(value) for key, value in labels.items())
+        words.extend(
+            key if key.startswith("org.opencontainers.image.") else key + "=" + str(value)
+            for key, value in labels.items()
+        )
         for mount in row["mounts"]:
             if not isinstance(mount, dict) or not isinstance(mount.get("Destination"), str):
                 raise ValueError("container mounts unavailable")
