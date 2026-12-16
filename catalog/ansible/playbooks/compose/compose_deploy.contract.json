@@ -9,6 +9,6 @@
   },
   "managed_behavior": {
     "id": "opsctl.compose_deploy",
-    "revision": 6
+    "revision": 7
   }
 }

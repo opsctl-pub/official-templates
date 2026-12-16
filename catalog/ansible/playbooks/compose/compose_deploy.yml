@@ -844,6 +844,29 @@
             loop_var: birth_result
             label: native volume
 
+        - name: Run reviewed preparation before native Compose starts
+          when: compose_before_deploy | default(none) is not none
+          no_log: true
+          block:
+            - name: Retain the preparation phase for script failures
+              ansible.builtin.set_fact:
+                compose_phase: compose:prepare
+                compose_reason: compose_prerequisite_unavailable
+
+            - name: Run the supplied before-deploy script
+              ansible.builtin.command:
+                argv:
+                  - /bin/bash
+                  - "{{ compose_workspace }}/{{ compose_before_deploy.file }}"
+                chdir: "{{ compose_project_src }}"
+                expand_argument_vars: false
+              environment: "{{ compose_before_deploy.environment }}"
+
+            - name: Resume the native Compose apply phase
+              ansible.builtin.set_fact:
+                compose_phase: compose:apply
+                compose_reason: compose_apply_failed
+
         - name: Publish native apply progress
           ansible.builtin.debug:
             msg: 'OPERATION_STEP={"name":"compose:apply","status":"running","metadata":{"display_name":"Apply native Compose project"}}'
