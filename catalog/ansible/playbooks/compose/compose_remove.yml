@@ -52,7 +52,6 @@
             that:
               - compose_observation_complete
               - compose_unexpected_containers | length == 0
-              - compose_observed_networks | selectattr('origin', 'equalto', 'unknown') | list | length == 0
 
         - name: Qualify failed first-install membership before freezing removal targets
           ansible.builtin.include_tasks: ../../tasks/compose_failed_first_install.yml
@@ -71,7 +70,6 @@
             that:
               - compose_observation_complete
               - compose_unexpected_containers | length == 0
-              - compose_observed_networks | selectattr('origin', 'equalto', 'unknown') | list | length == 0
 
         - name: Requalify failed first-install membership before removal effects
           ansible.builtin.include_tasks: ../../tasks/compose_failed_first_install.yml

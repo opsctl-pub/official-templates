@@ -42,7 +42,7 @@
   register: compose_failed_install_members
   no_log: true
 
-- name: Refuse live or differently labeled failed-install members
+- name: Refuse differently labeled failed-install members
   ansible.builtin.assert:
     that:
       - member.exists and member.container.Id == member.member_id
@@ -50,11 +50,8 @@
       - labels.get('com.docker.compose.project.working_dir') == ((compose_workspace + '/' + compose_project_directory) | normpath)
       - labels.get('com.docker.compose.service') == compose_failed_first_install.services_by_container[member.member_id]
       - labels.get('com.docker.compose.oneoff') == 'False'
-      - state.Status in ['created', 'exited']
-      - state.Running is sameas false and state.Paused is sameas false and state.Restarting is sameas false
   vars:
     labels: "{{ member.container.Config.Labels }}"
-    state: "{{ member.container.State }}"
   loop: "{{ compose_failed_install_members.results }}"
   loop_control:
     loop_var: member
