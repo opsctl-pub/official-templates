@@ -902,11 +902,25 @@
             label: readiness observation
           when: not compose_ready and now(utc=true).timestamp() | int < compose_wait_deadline
 
-        - name: Require complete observed readiness
+        - name: Require all selected containers to be running or have exited successfully
           ansible.builtin.assert:
             that:
               - compose_observation_complete
-              - compose_ready
+              - compose_unexpected_containers | length == 0
+              - >-
+                {%- set observed = namespace(complete=true) -%}
+                {%- for service in compose_observed_services -%}
+                {%- if service.instances | length != service.desired_replicas -%}
+                {%- set observed.complete = false -%}
+                {%- endif -%}
+                {%- for instance in service.instances -%}
+                {%- if instance.state != 'running' and
+                  not (instance.state == 'exited' and instance.exit_code == 0) -%}
+                {%- set observed.complete = false -%}
+                {%- endif -%}
+                {%- endfor -%}
+                {%- endfor -%}
+                {{ observed.complete }}
 
         - name: Verify the actual selected Docker backend before reporting completion
           when: compose_http_backend | default(none) is not none

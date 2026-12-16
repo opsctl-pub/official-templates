@@ -95,7 +95,9 @@
   ansible.builtin.debug:
     msg: >-
       OPERATION_STEP={{ {'name': compose_phase, 'status': 'completed' if compose_outcome == 'succeeded' else 'failed',
-        'metadata': {'display_name': 'Compose procedure', 'reason_code': compose_reason | default(none)}} | to_json }}
+        'metadata': {'display_name': 'Running, but not healthy yet'
+          if compose_action == 'deploy' and compose_outcome == 'succeeded' and not compose_ready
+          else 'Compose procedure', 'reason_code': compose_reason | default(none)}} | to_json }}
 
 - name: Publish bounded application startup diagnostics as one plain message
   ansible.builtin.debug:
