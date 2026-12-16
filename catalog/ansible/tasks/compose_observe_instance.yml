@@ -25,7 +25,7 @@
       - compose_instance_info.container.Config.Labels.get('com.docker.compose.oneoff') == 'False'
   when:
     - compose_instance_info.exists
-    - compose_action == 'remove'
+    - compose_action in ['deploy', 'remove']
   no_log: true
 
 - name: Observe the actual instance image without pulling

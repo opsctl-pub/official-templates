@@ -215,10 +215,10 @@
         matches: "{{ compose_volume_info.results | selectattr('compose_volume_name', 'equalto', managed_volume.name) | list }}"
         users: "{{ compose_volume_users.results | selectattr('compose_volume_name', 'equalto', managed_volume.name) | list }}"
         allowed: >-
-          {{ (compose_known_containers | default([])) +
-            (compose_observed_instances | rejectattr('unexpected') | map(attribute='instance.id') | list
-              if compose_action == 'remove' else (compose_observed_instances | map(attribute='instance.id') | list if
-              compose_action == 'deploy' and compose_allow_new_instances | default(false) else [])) }}
+          {{ compose_observed_instances | map(attribute='instance.id') | list if compose_action == 'deploy' else
+             (compose_known_containers | default([])) +
+             (compose_observed_instances | rejectattr('unexpected') | map(attribute='instance.id') | list
+              if compose_action == 'remove' else []) }}
       loop: "{{ compose_managed_volumes | default([]) }}"
       loop_control:
         loop_var: managed_volume
@@ -287,10 +287,10 @@
               known[0].birth_marker | default(none) != marker) else 'present') -%}
           {%- set user_rows = compose_volume_users.results | selectattr('compose_volume_name', 'equalto', result.compose_volume_name) | list -%}
           {%- set users = user_rows[0].containers if user_rows | length == 1 else [] -%}
-          {%- set allowed = (compose_known_containers | default([])) +
+          {%- set allowed = compose_observed_instances | map(attribute='instance.id') | list
+            if compose_action == 'deploy' else (compose_known_containers | default([])) +
             (compose_observed_instances | rejectattr('unexpected') | map(attribute='instance.id') | list
-              if compose_action == 'remove' else (compose_observed_instances | map(attribute='instance.id') | list if
-              compose_action == 'deploy' and compose_allow_new_instances | default(false) else [])) -%}
+              if compose_action == 'remove' else []) -%}
           {%- set labels = result.volume.Labels | default({}, true) if result.exists else {} -%}
           {%- set reason = 'The volume is absent.' if not result.exists else
             ('This volume was not created by the original workload.' if origin != 'created' else

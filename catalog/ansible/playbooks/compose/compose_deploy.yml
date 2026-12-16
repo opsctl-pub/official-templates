@@ -128,12 +128,10 @@
           ansible.builtin.set_fact:
             compose_reason: compose_project_conflict
 
-        - name: Refuse pre-existing instances outside recorded membership
+        - name: Require complete membership of the current Compose workspace
           ansible.builtin.assert:
             that:
               - compose_observation_complete
-              - compose_unexpected_containers | map(attribute='id') | difference(compose_known_containers | default([])) | length == 0
-              - compose_project_info.containers | map(attribute='Id') | difference(compose_known_containers | default([])) | length == 0
 
         - name: Qualify failed first-install membership before file delivery
           ansible.builtin.include_tasks: ../../tasks/compose_failed_first_install.yml
@@ -649,12 +647,10 @@
           ansible.builtin.set_fact:
             compose_reason: compose_project_conflict
 
-        - name: Require complete unchanged membership before permitting native orphan removal
+        - name: Qualify current workspace membership before native orphan removal
           ansible.builtin.assert:
             that:
               - compose_observation_complete
-              - compose_unexpected_containers | map(attribute='id') | difference(compose_known_containers | default([])) | length == 0
-              - compose_project_info.containers | map(attribute='Id') | difference(compose_known_containers | default([])) | length == 0
 
         - name: Requalify failed first-install membership before native effects
           ansible.builtin.include_tasks: ../../tasks/compose_failed_first_install.yml
@@ -748,7 +744,7 @@
                   - consumer_result.rc == 0
                   - mounted_containers | length <= 128
                   - mounted_containers | reject('match', '^[0-9a-f]{64}$') | list | length == 0
-                  - mounted_containers | difference(compose_known_containers | default([])) | length == 0
+                  - mounted_containers | difference(compose_observed_instances | map(attribute='instance.id') | list) | length == 0
               vars:
                 mounted_containers: "{{ consumer_result.stdout_lines | reject('equalto', '') | list }}"
               loop: "{{ compose_reuse_consumers.results | default([]) }}"
