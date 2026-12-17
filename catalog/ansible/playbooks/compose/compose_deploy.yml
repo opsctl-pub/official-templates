@@ -872,6 +872,10 @@
             msg: 'OPERATION_STEP={"name":"compose:apply","status":"running","metadata":{"display_name":"Apply native Compose project"}}'
           no_log: false
 
+        - name: Set the deadline for retrying an unhealthy dependency
+          ansible.builtin.set_fact:
+            compose_apply_deadline: "{{ now(utc=true).timestamp() + (compose_wait_timeout | default(300) | int) }}"
+
         - name: Apply the original native Compose project without building or overriding images
           community.docker.docker_compose_v2:
             project_src: "{{ compose_project_src }}"
@@ -898,6 +902,13 @@
             remove_orphans: true
           environment: "{{ compose_controlled_environment }}"
           register: compose_native_apply
+          until: >-
+            compose_native_apply is succeeded or
+            'dependency failed to start' not in (compose_native_apply.msg | default('')) or
+            'is unhealthy' not in (compose_native_apply.msg | default('')) or
+            now(utc=true).timestamp() + 5 >= compose_apply_deadline
+          retries: "{{ (compose_wait_timeout | default(300) | int) // 5 }}"
+          delay: 5
 
         - name: Preserve native apply effects and begin finite readiness observations
           ansible.builtin.set_fact:
