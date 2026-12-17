@@ -86,7 +86,7 @@ mark_failure_phase account
 account_target_entry=$(find "$state/lego/accounts" -mindepth 1 -maxdepth 1 -printf x -quit)
 [ -z "$account_target_entry" ]
 python3 "$store/runtime/acme_account_storage.py" "$accounts" \
-    {{ acme_directory_url | quote }} {{ acme_email | quote }} "$account_id"
+    {{ acme_directory_url | quote }} {{ (acme_email or '') | quote }} "$account_id"
 {% if challenge == 'http-01' %}
 mark_failure_phase challenge-route
 if [ -e "$route" ] || [ -L "$route" ]; then exit 1; fi
@@ -111,8 +111,11 @@ docker_args+=(--volume {{ (dns_challenge_token_file ~ ':' ~ dns_challenge_token_
     --env {{ ('HTTPREQ_ENDPOINT=' ~ broker_url) | quote }} --env HTTPREQ_USERNAME=opsctl
     --env {{ ('HTTPREQ_PASSWORD_FILE=' ~ dns_challenge_token_file) | quote }} --env HTTPREQ_HTTP_TIMEOUT=120)
 {% endif %}
-lego_args=(run --server {{ acme_directory_url | quote }} --email {{ acme_email | quote }}
+lego_args=(run --server {{ acme_directory_url | quote }}
     --accept-tos --path "$state/lego" --account-id "$account_id")
+{% if acme_email %}
+lego_args+=(--email {{ acme_email | quote }})
+{% endif %}
 {% for host in route_hosts %}
 lego_args+=(--domains {{ host | quote }})
 {% endfor %}
@@ -130,27 +133,7 @@ if timeout --signal=TERM --kill-after=5s 600s docker "${docker_args[@]}" \
     "${lego_args[@]}" > "$work/client.log" 2>&1; then
     :
 else
-    client_status=$?
-    if [ "$action" != due ]; then
-        category=$(python3 - "$work/client.log" 2>/dev/null <<'PY' || true
-import os
-import re
-import stat
-import sys
-
-with os.fdopen(os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as log:
-    metadata = os.fstat(log.fileno())
-    if stat.S_ISREG(metadata.st_mode) and metadata.st_size <= 65536:
-        data = log.read(65537)
-        if len(data) <= 65536:
-            tokens = set(re.findall(rb"(?<![\w:/.-])urn:ietf:params:acme:error:([\w.-]+)", data))
-            if len(tokens) == 1 and tokens <= {b"connection", b"dns", b"unauthorized", b"rateLimited", b"rejectedIdentifier"}:
-                print(tokens.pop().decode("ascii"))
-PY
-        )
-        if [ -n "$category" ]; then mark_failure_phase "client $category"; fi
-    fi
-    exit "$client_status"
+    exit "$?"
 fi
 
 mark_failure_phase publication
