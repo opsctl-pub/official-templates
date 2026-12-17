@@ -150,6 +150,7 @@
                 - "io.opsctl.http.name={{ route_key }}"
                 - "io.opsctl.http.organization_id={{ org_id }}"
           register: route_docker_instances
+          no_log: true
 
         - name: Refuse absent or ambiguous backend ownership
           assert:
@@ -159,6 +160,7 @@
           community.docker.docker_container_info:
             name: "{{ route_docker_instances.containers[0].Id }}"
           register: route_docker_instance
+          no_log: true
 
         - name: Qualify native backend scope service and private network
           assert:
