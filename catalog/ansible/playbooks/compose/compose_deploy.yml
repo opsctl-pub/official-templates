@@ -904,6 +904,7 @@
           register: compose_native_apply
           until: >-
             compose_native_apply is succeeded or
+            compose_recreate | default(false) or
             'dependency failed to start' not in (compose_native_apply.msg | default('')) or
             'is unhealthy' not in (compose_native_apply.msg | default('')) or
             now(utc=true).timestamp() + 5 >= compose_apply_deadline
