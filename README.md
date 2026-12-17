@@ -26,5 +26,7 @@ Tracking a branch does not automatically use later commits. Accepting a revision
 checks its paths and declarations; it does not run the procedures.
 
 Keep credentials and private files in protected delivery, never logs, example
-variables or results. Missing or incomplete observations remain unknown; a
+variables or results.
+Tasks that read or create containers must use no_log because their results can include application passwords.
+Missing or incomplete observations remain unknown; a
 completed progress step alone does not establish the procedure's final result.
