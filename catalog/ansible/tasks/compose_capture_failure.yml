@@ -13,16 +13,20 @@
               failed_stderr | length <= 4096 else {}) }}
       vars:
         failed_name: "{{ ansible_failed_task.get('name') }}"
+        failed_result: >-
+          {{ ansible_failed_result.get('results', []) | selectattr('failed', 'defined') |
+            selectattr('failed') | first | default(ansible_failed_result) }}
         failed_message: >-
           {%- if failed_name == 'Run the supplied before-deploy script' -%}
           {{ (failed_stderr | default('', true) | trim or
               ansible_failed_result.get('stdout') | default('', true) | trim or
               ansible_failed_result.get('msg') | default('', true) or 'Script failed.')[:4096] }}
           {%- else -%}
-          {{ ansible_failed_result.get('msg') }}
+          {{ (failed_result.get('stderr') if 'results' in ansible_failed_result else none)
+             or failed_result.get('msg') }}
           {%- endif -%}
-        failed_rc: "{{ ansible_failed_result.get('rc') }}"
-        failed_stderr: "{{ ansible_failed_result.get('stderr') }}"
+        failed_rc: "{{ failed_result.get('rc') }}"
+        failed_stderr: "{{ failed_result.get('stderr') }}"
   rescue:
     - name: Report unavailable diagnostic capture without private failure details
       ansible.builtin.debug:
