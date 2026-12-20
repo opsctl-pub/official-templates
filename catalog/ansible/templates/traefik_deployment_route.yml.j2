@@ -1,4 +1,7 @@
 {% set effective_route_hosts = route_hosts | default([], true) %}
+{% set fixed_backends = traefik_backends | default(resolved_traefik_backends | default([])) %}
+{% set local_docker = docker_backend | default(none) %}
+{% set route_service_key = 'deployment-' ~ deployment_id %}
 {% if (effective_route_hosts | length) == 0 and route_host is defined and (route_host | string | length) > 0 %}
 {%   set effective_route_hosts = [route_host] %}
 {% endif %}
@@ -32,7 +35,7 @@ http:
         - {{ middleware }}
 {% endfor %}
 {% endif %}
-      service: {{ docker_backend.name ~ '@docker' if docker_backend | default(none) is not none else 'deployment-' ~ deployment_id }}
+      service: {{ local_docker.name ~ '@docker' if local_docker is not none and not fixed_backends else route_service_key }}
 {% if redirect_http_to_https %}
   middlewares:
     deployment-{{ deployment_id }}-https-redirect:
@@ -40,13 +43,22 @@ http:
         scheme: https
         permanent: true
 {% endif %}
-{% if docker_backend | default(none) is none %}
+{% if fixed_backends %}
   services:
-    deployment-{{ deployment_id }}:
+{% if local_docker is not none %}
+    {{ route_service_key }}:
+      weighted:
+        services:
+          - name: {{ local_docker.name }}@docker
+            weight: 1
+          - name: {{ route_service_key }}-fixed
+            weight: {{ fixed_backends | length }}
+{% endif %}
+    {{ route_service_key }}{{ '-fixed' if local_docker is not none else '' }}:
       loadBalancer:
         passHostHeader: true
         servers:
-{% for backend in traefik_backends | default(resolved_traefik_backends) %}
+{% for backend in fixed_backends | sort(attribute='url') %}
           - url: {{ backend.url | to_json }}
 {% endfor %}
 {% endif %}

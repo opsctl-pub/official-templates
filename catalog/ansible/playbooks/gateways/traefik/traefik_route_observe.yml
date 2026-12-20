@@ -58,9 +58,9 @@
       assert:
         that:
           - route_observation.presence == 'present'
-          - observed_backend_urls | default([]) | length == 1
-          - observed_backend_urls[0] == 'http://127.0.0.1:' ~ (route_observation.route_port | string)
-        fail_msg: "Stable-ingress gateway route is not the exact loopback route"
+          - route_observation.router_name == route_key ~ '@file'
+          - route_observation.backends | length > 0 or route_observation.get('docker_service') == route_key ~ '@docker'
+        fail_msg: "Stable-ingress gateway route is unavailable"
       when: observe_gateway_wireguard_enabled
       no_log: true
 
@@ -120,7 +120,7 @@
     - name: Build the bounded gateway bootstrap observation
       set_fact:
         gateway_bootstrap_observation:
-          route_backend_urls: "{{ observed_backend_urls }}"
+          route_backend_urls: "{{ route_observation.backends }}"
           interface: "{{ gateway_bootstrap_interface }}"
           ipv4: "{{ gateway_bootstrap_ipv4[0] }}"
           public_key: "{{ gateway_bootstrap_public_key_value }}"

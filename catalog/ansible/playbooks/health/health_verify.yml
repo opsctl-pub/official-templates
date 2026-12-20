@@ -10,7 +10,8 @@
     resolved_expected_status: "{{ none if resolved_http_policy == 'response' else expected_status | default(200) | int }}"
     resolved_health_validate_certs: "{{ health_validate_certs | default(true) }}"
     resolved_health_url: >-
-      {{ health_url if resolved_health_target_kind == 'loopback' else
+      {{ ('container://' ~ container_id ~ health_path) if resolved_health_target_kind == 'docker' else
+         health_url if resolved_health_target_kind == 'loopback' else
          'http://' ~ health_host ~ ':' ~ (health_port | string) ~ health_path }}
   tasks:
     - name: Verify an explicitly bound private upstream request
@@ -30,22 +31,28 @@
             printf 'OPERATION_STEP={"name":"health:start","status":"running","metadata":{"display_name":"Check health","mode":"http","url":"%s"}}\n' "{{ resolved_health_url }}"
           args:
             executable: /bin/sh
-          when: resolved_health_mode == 'http' and resolved_health_target_kind != 'provider_load_balancer'
+          when: resolved_health_mode == 'http' and resolved_health_target_kind in ['loopback', 'wireguard']
 
         - name: Validate direct HTTP assertion inputs
           assert:
             that:
-              - resolved_health_target_kind in ['loopback', 'wireguard', 'provider_load_balancer']
+              - resolved_health_target_kind in ['loopback', 'wireguard', 'provider_load_balancer', 'docker']
               - resolved_http_policy in ['exact', 'response']
               - resolved_http_policy != 'response' or (expected_status | default(none) is none and body_contains | default(none) is none)
               - >-
-                (resolved_health_target_kind in ['wireguard', 'provider_load_balancer']) or
+                (resolved_health_target_kind in ['wireguard', 'provider_load_balancer', 'docker']) or
                 (resolved_health_url is match('^https?://127\\.0\\.0\\.1:[0-9]+/.*$'))
               - resolved_http_policy == 'response' or resolved_expected_status >= 100
               - resolved_http_policy == 'response' or resolved_expected_status <= 599
               - resolved_health_validate_certs is boolean
               - resolved_health_url is match('^https://') or resolved_health_validate_certs
               - body_contains is not defined or (body_contains is string and body_contains | length > 0 and body_contains | length <= 1024)
+              - >-
+                resolved_health_target_kind != 'docker' or
+                (container_id is match('^[0-9a-f]{64}$') and org_id is defined and
+                 deployment_id is defined and revision_id is defined and
+                 resolved_http_policy == 'exact' and resolved_expected_status == 200 and
+                 body_contains is not defined)
             fail_msg: "HTTP health endpoint settings are invalid"
           when: resolved_health_mode == 'http'
 
@@ -67,14 +74,34 @@
           failed_when: _explicit_health_target.rc != 0
           register: _explicit_health_target
 
-        - name: Report load balancer HTTP check started
+        - name: Report exact HTTP check started
           ansible.builtin.debug:
             msg: >-
               OPERATION_STEP={{ {'name': 'health:start', 'status': 'running', 'metadata': {
                 'display_name': 'Check health', 'mode': 'http', 'url': resolved_health_url}} | to_json }}
-          when: resolved_health_mode == 'http' and resolved_health_target_kind == 'provider_load_balancer'
+          when: resolved_health_mode == 'http' and resolved_health_target_kind in ['provider_load_balancer', 'docker']
 
         - name: Check HTTP health endpoint
+          become: true
+          ansible.builtin.script:
+            cmd: >-
+              {{ (playbook_dir + '/../../scripts/container_http_health.py') | quote }}
+              --container {{ container_id | quote }}
+              --organization {{ org_id | quote }}
+              --deployment {{ deployment_id | quote }}
+              --revision {{ revision_id | quote }}
+              --port {{ health_port | string | quote }}
+              --path {{ health_path | quote }}
+            executable: python3
+          register: _docker_resp
+          changed_when: false
+          no_log: true
+          retries: 10
+          delay: 3
+          until: _docker_resp.rc == 0
+          when: resolved_health_mode == 'http' and resolved_health_target_kind == 'docker'
+
+        - name: Check direct network HTTP health endpoint
           ansible.builtin.command:
             argv:
               - python3
@@ -92,11 +119,13 @@
           retries: 10
           delay: 3
           until: _resp.rc == 0
-          when: resolved_health_mode == 'http'
+          when: resolved_health_mode == 'http' and resolved_health_target_kind != 'docker'
 
         - name: Read HTTP health result
           ansible.builtin.set_fact:
-            _health_result: "{{ _resp.stdout | from_json }}"
+            _health_result: >-
+              {{ {'status': 200, 'body_match': none, 'error_code': none}
+                 if resolved_health_target_kind == 'docker' else _resp.stdout | from_json }}
           when: resolved_health_mode == 'http'
 
         - name: Report HTTP health check passed
@@ -134,7 +163,11 @@
       rescue:
         - name: Read failed HTTP health result
           ansible.builtin.set_fact:
-            _health_result: "{{ _resp.stdout | default('{\"status\":0,\"body_match\":false,\"error_code\":\"probe_failed\"}') | from_json }}"
+            _health_result: >-
+              {{ {'status': 0, 'body_match': false, 'error_code':
+                   (_docker_resp.stdout | default('{}', true) | from_json).get('error_code', 'probe_failed')}
+                 if resolved_health_target_kind == 'docker' else
+                 _resp.stdout | default('{"status":0,"body_match":false,"error_code":"probe_failed"}') | from_json }}
           when: resolved_health_mode == 'http'
 
         - name: Report HTTP health check failed
