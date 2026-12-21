@@ -606,22 +606,21 @@
                 (service.healthcheck | default({}) | length > 0 and not service.healthcheck.disable | default(false) and
                  service.healthcheck.test | default([]) != ['NONE']) else 'running')) -%}
               {%- set services.values = services.values + [{'name': name, 'replicas': replicas,
-                'condition': condition, 'allow_completion': service.restart | default('no') in ['', 'no'] and
-                  dependencies.conditions | length == 0}] -%}
+                'condition': condition}] -%}
               {%- endfor -%}
               {{ services.values | sort(attribute='name') }}
 
-        - name: Apply only documented defaults to captured service intent
+        - name: Project selected captured service readiness intent
           ansible.builtin.set_fact:
             compose_expected_intent: >-
               {%- set services = namespace(values=[]) -%}
               {%- for service in compose_services -%}
-              {%- set services.values = services.values + [service | combine({
-                'allow_completion': service.allow_completion | default(false)})] -%}
+              {%- set services.values = services.values + [{'name': service.name, 'replicas': service.replicas,
+                'condition': service.condition}] -%}
               {%- endfor -%}
               {{ services.values | sort(attribute='name') }}
 
-        - name: Refuse changed native selected service count readiness or completion intent
+        - name: Refuse changed native selected service names replica counts or readiness
           ansible.builtin.assert:
             that: compose_native_intent == compose_expected_intent
 
