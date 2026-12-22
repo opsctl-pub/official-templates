@@ -202,7 +202,8 @@ case "$action" in
             retire_remaining && procedure_result applied true
             procedure_result applied false
         fi
-        [ "$(jq -r .purpose "$work/policy")" = retire_compute ] || procedure_result allowed true
+        purpose=$(jq -er .purpose "$work/policy") || procedure_result allowed false
+        [ "$purpose" = retire_compute ] || procedure_result allowed true
         instance=$(jq -r .instance "$work/policy")
         region=$(jq -r .region "$work/policy")
         has_credentials \
