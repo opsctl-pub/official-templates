@@ -1,7 +1,7 @@
 ---
 # docker_backend accepts real Compose project_name/service or Image container_name.
 # Both use the scoped deployment service, one private network and target_port.
-# The file records deployment-UUID@docker, route_port:null and no URL backends;
+# A Docker-only file records deployment-UUID@docker and no URL backends.
 # withdrawal observes the owned file without requiring a surviving application.
 - name: Converge one same-server Traefik deployment route
   hosts: all
@@ -53,7 +53,7 @@
           - resolved_traefik_backends is sequence
           - resolved_traefik_backends is not string
           - (resolved_traefik_backends | length) <= 64
-          - (resolved_route_state == 'absent') or (((resolved_traefik_backends | length) > 0) != (docker_backend | default(none) is not none))
+          - resolved_route_state == 'absent' or (resolved_traefik_backends | length) > 0 or docker_backend | default(none) is not none
           - (resolved_route_state == 'present') or ((resolved_traefik_backends | length) == 0)
           - (resolved_route_state == 'present') or (docker_backend | default(none) is none)
           - (resolved_traefik_backends | map(attribute='url') | list | unique | list | length) == (resolved_traefik_backends | length)
@@ -336,22 +336,30 @@
           no_log: true
 
         - name: Validate staged deployment route structure
+          vars:
+            has_fixed: "{{ resolved_traefik_backends | length > 0 }}"
+            mixed: "{{ has_fixed and docker_backend | default(none) is not none }}"
+            fixed_key: "{{ route_key ~ '-fixed' if mixed else route_key }}"
+            delegates: "{{ [{'name': route_key ~ '@docker', 'weight': 1}, {'name': fixed_key, 'weight': resolved_traefik_backends | length}] }}"
           assert:
             that:
               - staged_route_config is mapping
               - staged_route_config.keys() | list == ['http']
               - staged_route_config.http is mapping
               - staged_route_config.http.routers is mapping
-              - (docker_backend | default(none) is not none) or (staged_route_config.http.services is mapping)
-              - (docker_backend | default(none) is none) or ('services' not in staged_route_config.http)
+              - not has_fixed or staged_route_config.http.services is mapping
               - ('deployment-' ~ deployment_id) in staged_route_config.http.routers
-              - (docker_backend | default(none) is not none) or (('deployment-' ~ deployment_id) in staged_route_config.http.services)
-              - staged_route_config.http.routers['deployment-' ~ deployment_id].service == route_key + ('@docker' if docker_backend | default(none) is not none else '')
-              - (docker_backend | default(none) is not none) or (staged_route_config.http.services[route_key].loadBalancer.servers | length == (resolved_traefik_backends | length))
-              - (docker_backend | default(none) is not none) or ((staged_route_config.http.services[route_key].loadBalancer.servers | map(attribute='url') | list) == (resolved_traefik_backends | map(attribute='url') | list))
+              - staged_route_config.http.routers[route_key].service == route_key + ('' if has_fixed else '@docker')
+              - not has_fixed or staged_route_config.http.services.keys() | sort == ([route_key, fixed_key] if mixed else [fixed_key])
+              - >-
+                not mixed or staged_route_config.http.services[route_key] ==
+                {'weighted': {'services': delegates}}
+              - >-
+                not has_fixed or staged_route_config.http.services[fixed_key] ==
+                {'loadBalancer': {'passHostHeader': true, 'servers': resolved_traefik_backends | sort(attribute='url')}}
               - (not route_https) or staged_route_config.http.routers['deployment-' ~ deployment_id].tls == {}
               - route_https or ('tls' not in staged_route_config.http.routers['deployment-' ~ deployment_id])
-              - staged_route_config.http.keys() | sort == (['routers'] + (['middlewares'] if redirect_http_to_https else []) + (['services'] if docker_backend | default(none) is none else [])) | sort
+              - staged_route_config.http.keys() | sort == (['routers'] + (['middlewares'] if redirect_http_to_https else []) + (['services'] if has_fixed else [])) | sort
               - (not redirect_http_to_https) or (staged_route_config.http.routers.keys() | sort == [('deployment-' ~ deployment_id), ('deployment-' ~ deployment_id ~ '-http-redirect')] | sort)
               - redirect_http_to_https or (staged_route_config.http.routers.keys() | list == [('deployment-' ~ deployment_id)])
               - (not redirect_http_to_https) or (staged_route_config.http.middlewares.keys() | list == [('deployment-' ~ deployment_id ~ '-https-redirect')])
@@ -385,9 +393,9 @@
               - route_observation.outcome == 'succeeded'
               - route_observation.presence == resolved_route_state
               - route_observation.hosts == (resolved_route_hosts | sort)
-              - route_observation.backends == (resolved_traefik_backends | map(attribute='url') | list)
+              - route_observation.backends == (resolved_traefik_backends | map(attribute='url') | sort)
               - route_observation.get('docker_service') == (docker_backend.name + '@docker' if docker_backend | default(none) is not none else none)
-              - resolved_route_state == 'absent' or route_observation.route_port == (none if docker_backend | default(none) is not none else route_port)
+              - resolved_route_state == 'absent' or route_observation.route_port == (route_port if resolved_traefik_backends else none)
               - resolved_route_state == 'absent' or route_observation.https == route_https
               - resolved_route_state == 'absent' or route_observation.redirect_http_to_https == redirect_http_to_https
               - resolved_route_state == 'absent' or route_observation.middlewares == resolved_route_middlewares

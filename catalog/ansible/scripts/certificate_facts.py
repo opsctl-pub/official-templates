@@ -466,7 +466,7 @@ def gateway_inventory():
                 raise ValueError("container bindings unavailable")
             for binding in bindings:
                 port = binding.get("HostPort") if isinstance(binding, dict) else None
-                if not isinstance(port, str) or not port.isdecimal() or int(port) in {80, 443, 8080}:
+                if not isinstance(port, str) or not port.isdecimal() or int(port) in {80, 443}:
                     raise ValueError("gateway publication remains")
     return sorted(rows, key=lambda row: row["id"])
 
@@ -514,7 +514,7 @@ def uninstalled_gateway(args):
                 if len(fields) < 10 or re.fullmatch(r'[0-9A-F]+:[0-9A-F]{4}', fields[1]) is None:
                     raise ValueError("listener inventory unavailable")
                 listening = protocol.startswith('udp') or fields[3] == '0A'
-                if listening and int(fields[1].rsplit(':', 1)[-1], 16) in {80, 443, 8080}:
+                if listening and int(fields[1].rsplit(':', 1)[-1], 16) in {80, 443}:
                     raise ValueError("gateway listener remains")
         paths = ['/etc/traefik', args.dynamic_root, args.root, args.acme_root,
                  str(Path(args.state_root) / key), args.selection,

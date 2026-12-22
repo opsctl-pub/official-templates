@@ -53,7 +53,7 @@
               - traefik_backends is sequence and traefik_backends is not string
               - traefik_backends | length > 0 and traefik_backends | length <= 64
               - expected_route is mapping
-              - expected_route.keys() | sort == ['backends', 'hosts', 'https', 'middlewares', 'presence', 'redirect_http_to_https', 'route_port', 'router_name']
+              - expected_route.keys() | sort == (['backends', 'hosts', 'https', 'middlewares', 'presence', 'redirect_http_to_https', 'route_port', 'router_name'] + (['docker_service'] if expected_route.get('docker_service') is not none else [])) | sort
               - expected_route.presence in ['present', 'absent']
 
         - name: Require bounded peer configuration without line injection

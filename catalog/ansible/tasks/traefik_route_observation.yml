@@ -130,6 +130,7 @@
     - name: Identify the selected backend representation
       set_fact:
         route_is_docker: "{{ route_router is mapping and route_router.get('service') == route_key + '@docker' }}"
+        route_is_mixed: "{{ route_service is mapping and 'weighted' in route_service }}"
 
     - name: Identify managed HTTP redirect shape
       set_fact:
@@ -139,17 +140,20 @@
           {{ route_http is mapping and route_http.get('middlewares') is mapping and (route_key ~ '-https-redirect') in route_http.middlewares }}
 
     - name: Normalize managed backend URLs
+      vars:
+        fixed_service: "{{ route_http.services.get(route_key ~ '-fixed') if route_is_mixed else route_service }}"
       set_fact:
+        route_fixed_service: "{{ fixed_service }}"
         observed_backend_urls: >-
           {{
-            route_service.loadBalancer.servers
+            fixed_service.loadBalancer.servers
             | map(attribute='url')
-            | list
+            | sort
             if (
-              route_service is mapping
-              and route_service.loadBalancer is mapping
-              and route_service.loadBalancer.servers is sequence
-              and route_service.loadBalancer.servers is not string
+              fixed_service is mapping
+              and fixed_service.loadBalancer is mapping
+              and fixed_service.loadBalancer.servers is sequence
+              and fixed_service.loadBalancer.servers is not string
             )
             else []
           }}
@@ -181,7 +185,15 @@
           - route_config.http.routers is mapping
           - route_is_docker or (route_config.http.services is mapping)
           - route_config.http.routers.keys() | sort in [[route_key], [route_key, redirect_route_key] | sort]
-          - route_is_docker or (route_config.http.services.keys() | list == [route_key])
+          - route_is_docker or (route_config.http.services.keys() | sort == ([route_key, route_key ~ '-fixed'] if route_is_mixed else [route_key]))
+          - not route_is_mixed or route_service.keys() | list == ['weighted']
+          - not route_is_mixed or route_service.weighted is mapping
+          - not route_is_mixed or route_service.weighted.keys() | list == ['services']
+          - >-
+            not route_is_mixed or route_service.weighted.services == [
+              {'name': route_key ~ '@docker', 'weight': 1},
+              {'name': route_key ~ '-fixed', 'weight': observed_backend_urls | length}
+            ]
           - route_router is mapping
           - (route_router.keys() | difference(['entryPoints', 'middlewares', 'observability', 'priority', 'rule', 'service', 'tls']) | length) == 0
           - (['entryPoints', 'priority', 'rule', 'service'] | difference(route_router.keys()) | length) == 0
@@ -209,25 +221,24 @@
     - name: Validate exact fixed URL backend structure
       assert:
         that:
-          - route_service is mapping
-          - route_service.keys() | list == ['loadBalancer']
-          - route_service.loadBalancer is mapping
-          - route_service.loadBalancer.keys() | sort == ['passHostHeader', 'servers']
-          - route_service.loadBalancer.passHostHeader is sameas true
-          - route_service.loadBalancer.servers | length > 0
-          - route_service.loadBalancer.servers[0] is mapping
-          - route_service.loadBalancer.servers[0].keys() | list == ['url']
+          - route_fixed_service is mapping
+          - route_fixed_service.keys() | list == ['loadBalancer']
+          - route_fixed_service.loadBalancer is mapping
+          - route_fixed_service.loadBalancer.keys() | sort == ['passHostHeader', 'servers']
+          - route_fixed_service.loadBalancer.passHostHeader is sameas true
+          - observed_backend_urls | length > 0
       when: not route_is_docker
 
     - name: Validate explicit parsed backend ports
       assert:
         that:
-          - item | urlsplit('port') is integer
-          - item | urlsplit('port') >= 1
-          - item | urlsplit('port') <= 65535
-          - item | urlsplit('port') == (observed_backend_urls[0] | urlsplit('port'))
+          - item is mapping and item.keys() | list == ['url']
+          - item.url | urlsplit('port') is integer
+          - item.url | urlsplit('port') >= 1
+          - item.url | urlsplit('port') <= 65535
+          - item.url | urlsplit('port') == (observed_backend_urls[0] | urlsplit('port'))
         fail_msg: "Managed Traefik backend port is malformed"
-      loop: "{{ observed_backend_urls }}"
+      loop: "{{ route_fixed_service.loadBalancer.servers if not route_is_docker else [] }}"
       no_log: true
 
     - name: Validate route without managed HTTP redirect
@@ -262,7 +273,7 @@
         route_observation_base:
           presence: present
           hosts: "{{ observed_route_hosts }}"
-          route_port: "{{ none if route_is_docker else observed_backend_urls[0] | urlsplit('port') }}"
+          route_port: "{{ observed_backend_urls[0] | urlsplit('port') if observed_backend_urls else none }}"
           https: "{{ 'tls' in route_router }}"
           redirect_http_to_https: "{{ route_redirect_present }}"
           middlewares: "{{ route_router.middlewares | default([]) }}"
@@ -271,8 +282,10 @@
 
     - name: Retain only the file service reference in the plain comparison snapshot
       set_fact:
-        route_observation_base: "{{ route_observation_base | combine({'docker_service': route_router.service}) }}"
-      when: route_is_docker
+        route_observation_base: "{{ route_observation_base | combine({'docker_service': docker_service}) }}"
+      vars:
+        docker_service: "{{ route_service.weighted.services[0].name if route_is_mixed else route_router.service }}"
+      when: route_is_docker or route_is_mixed
   rescue:
     - name: Set unknown route observation
       set_fact:

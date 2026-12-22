@@ -9,6 +9,10 @@
       when: simulate | default(false)
 
     - name: Require exact nonempty serving counterpart and captured route
+      vars:
+        held_members: "{{ expected_route.backends + ([expected_route.docker_service] if expected_route.get('docker_service') is not none else []) }}"
+        desired_docker: "{{ docker_backend.name ~ '@docker' if docker_backend | default(none) is not none else none }}"
+        requested_members: "{{ remaining_backends + ([desired_docker] if desired_docker is not none else []) }}"
       ansible.builtin.assert:
         that:
           - phase is defined
@@ -16,14 +20,13 @@
           - retiring_backend is string
           - remaining_backends is sequence
           - remaining_backends is not string
-          - remaining_backends | length > 0
           - remaining_backends | length <= 64
           - remaining_backends | unique | list | length == remaining_backends | length
-          - retiring_backend not in remaining_backends
           - expected_route is mapping
           - expected_route.presence == 'present'
-          - phase != 'converge' or retiring_backend in expected_route.backends
-          - phase != 'converge' or (expected_route.backends | difference([retiring_backend]) | sort) == (remaining_backends | sort)
+          - phase != 'gateway' or (held_members | length > 0 and retiring_backend not in held_members and (remaining_backends | sort) == (expected_route.backends | sort))
+          - phase != 'converge' or (retiring_backend in held_members and requested_members | length > 0)
+          - phase != 'converge' or (held_members | difference([retiring_backend]) | sort) == (requested_members | sort)
           - phase != 'converge' or route_state == 'present'
           - phase != 'converge' or (traefik_backends | map(attribute='url') | list | sort) == (remaining_backends | sort)
         fail_msg: Routing procedure inputs are invalid. Refresh the review.
@@ -58,9 +61,12 @@
               - route_observation.presence == 'present'
               - route_observation.backends | sort == remaining_backends | sort
               - retiring_backend not in route_observation.backends
+              - retiring_backend != route_observation.get('docker_service')
+              - route_observation.backends | length > 0 or route_observation.get('docker_service') is not none
               - phase != 'gateway' or route_observation_base == expected_route
               - phase != 'converge' or route_observation.hosts == (route_hosts | sort)
-              - phase != 'converge' or route_observation.route_port == route_port
+              - phase != 'converge' or route_observation.route_port == (route_port if remaining_backends else none)
+              - phase != 'converge' or route_observation.get('docker_service') == (docker_backend.name ~ '@docker' if docker_backend | default(none) is not none else none)
               - phase != 'converge' or route_observation.https == route_https
               - phase != 'converge' or route_observation.redirect_http_to_https == redirect_http_to_https
               - phase != 'converge' or route_observation.middlewares == (route_middlewares | default([]))
