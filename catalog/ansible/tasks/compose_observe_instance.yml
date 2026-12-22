@@ -104,6 +104,7 @@
       {{ compose_observed_instances + [{'instance': compose_instance,
         'service': compose_instance_info.container.Config.Labels.get('com.docker.compose.service', ''),
         'restart': compose_instance_info.container.HostConfig.RestartPolicy.Name | default('no'),
+        'image_volume_targets': (compose_instance_image.images[0].Config.Volumes | default({}, true)).keys() | list,
         'unexpected': ((compose_removal_targets is not none and compose_instance_id not in compose_removal_targets)
           if compose_action == 'remove' else
           (compose_instance_id not in (compose_known_containers | default([])) and

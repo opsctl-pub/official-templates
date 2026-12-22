@@ -116,7 +116,8 @@
             (service.condition == 'healthy' and instance.state == 'running' and instance.health == 'healthy') or
             (service.condition == 'running' and instance.state == 'running' and instance.health in ['none', 'healthy']) or
             (service.condition in ['running', 'healthy'] and service.allow_completion | default(false) and
-              row.restart in ['', 'no'] and instance.state == 'exited' and instance.exit_code == 0) -%}
+              row.restart in ['', 'no'] and instance.state == 'exited' and instance.exit_code == 0 and
+              instance.health != 'unhealthy') -%}
           {%- set good.count = good.count + 1 -%}
           {%- endif -%}
           {%- endfor -%}
@@ -271,36 +272,61 @@
           {%- endfor -%}
           {%- set timestamp = result.volume.CreatedAt | default(none) if result.exists else none -%}
           {%- set labels = result.volume.Labels | default({}, true) if result.exists else {} -%}
+          {%- set ordinary = result.exists and result.volume.Driver == 'local' and result.volume.Scope == 'local' and
+            result.volume.Options | default({}, true) in [{}, {'type': '', 'o': '', 'device': ''}] -%}
+          {%- set anonymous = ordinary and result.volume.Name == result.compose_volume_name and
+            result.volume.Options | default({}, true) == {} and labels == {'com.docker.volume.anonymous': ''} -%}
           {%- set raw_marker = labels.get('io.opsctl.compose.birth', '') -%}
-          {%- set marker = raw_marker if raw_marker is string and raw_marker is match('^[a-f0-9]{64}$') else none -%}
+          {%- set user_rows = compose_volume_users.results | selectattr('compose_volume_name', 'equalto', result.compose_volume_name) | list -%}
+          {%- set users = user_rows[0].containers if user_rows | length == 1 else [] -%}
+          {%- set anonymous_birth = namespace(proven=false) -%}
+          {%- if anonymous and timestamp and compose_action == 'deploy' and compose_allow_new_instances | default(false) and
+            compose_pre_apply_volume_names.rc | default(-1) == 0 and
+            result.compose_volume_name not in compose_pre_apply_volume_names.stdout_lines and
+            known | length == 0 and prior | length == 0 and users | length == 1 -%}
+          {%- for row in compose_observed_instances | rejectattr('unexpected') | selectattr('instance.id', 'equalto', users[0].Id) -%}
+          {%- set service_config = compose_native_config.services[row.service] -%}
+          {%- if row.instance.id not in compose_pre_apply_instance_ids and not service_config.get('volumes_from') -%}
+          {%- set explicit_targets = service_config.get('volumes', []) | map(attribute='target') | list -%}
+          {%- for mount in row.instance.mounts | selectattr('type', 'equalto', 'volume') |
+            selectattr('source', 'equalto', result.compose_volume_name) -%}
+          {%- if mount.target in row.image_volume_targets and mount.target not in explicit_targets -%}
+          {%- set anonymous_birth.proven = true -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- endif -%}
+          {%- set recorded_birth = known | length == 1 and known[0].origin == 'created' and
+            known[0].birth_marker | default(none) is not none -%}
+          {%- set marker = (['docker-anonymous', result.compose_volume_name, timestamp] | to_json | hash('sha256'))
+            if anonymous and timestamp and (anonymous_birth.proven or recorded_birth) else
+            (raw_marker if raw_marker is string and raw_marker is match('^[a-f0-9]{64}$') else none) -%}
           {%- set births = compose_birth_volumes | default({}) | dict2items |
             selectattr('value.name', 'equalto', result.compose_volume_name) | list -%}
-          {%- set origin = 'external' if managed else (known[0].origin if known | length > 0 and
+          {%- set origin = 'external' if external.value else (known[0].origin if known | length > 0 and
             (not result.exists or (timestamp is not none and known[0].created_at == timestamp and
               known[0].birth_marker | default(none) == marker)) else
-            ('external' if external.value else ('created' if births | length == 1 and
-              marker == births[0].value.marker and prior | length > 0 and prior[0].presence == 'absent' else
+            ('created' if anonymous_birth.proven or (births | length == 1 and
+              marker == births[0].value.marker and prior | length > 0 and prior[0].presence == 'absent') else
             ('reused' if timestamp is not none and prior | length > 0 and prior[0].presence == 'present' and
-              prior[0].created_at == timestamp else 'unknown')))) -%}
+              prior[0].created_at == timestamp else 'unknown'))) -%}
           {%- set presence = 'absent' if not result.exists else
             ('unknown' if known | length > 0 and (known[0].created_at is none or known[0].created_at != timestamp or
               known[0].birth_marker | default(none) != marker) else 'present') -%}
-          {%- set user_rows = compose_volume_users.results | selectattr('compose_volume_name', 'equalto', result.compose_volume_name) | list -%}
-          {%- set users = user_rows[0].containers if user_rows | length == 1 else [] -%}
           {%- set allowed = compose_observed_instances | map(attribute='instance.id') | list
             if compose_action == 'deploy' else (compose_known_containers | default([])) +
             (compose_observed_instances | rejectattr('unexpected') | map(attribute='instance.id') | list
               if compose_action == 'remove' else []) -%}
-          {%- set labels = result.volume.Labels | default({}, true) if result.exists else {} -%}
           {%- set reason = 'The volume is absent.' if not result.exists else
             ('This volume was not created by the original workload.' if origin != 'created' else
             ('The original volume incarnation is unavailable.' if timestamp is none or marker is none or presence != 'present' else
-            ('The volume is not an ordinary local native backing.' if result.volume.Driver | default('') != 'local' or
-              result.volume.Scope | default('') != 'local' or result.volume.Options | default({}, true) | length != 0 else
-            ('Original workload ownership is unavailable.' if labels.get('com.docker.compose.project') != compose_project_name or
-              not labels.get('com.docker.compose.volume') else
+            ('The volume is not an ordinary local native backing.' if not ordinary else
+            ('Original workload ownership is unavailable.' if not anonymous and
+              (labels.get('com.docker.compose.project') != compose_project_name or not labels.get('com.docker.compose.volume')) else
             ('Current volume consumers are unavailable.' if user_rows | length != 1 or users | length > 128 else
-            ('Other containers use this volume.' if users | map(attribute='Id') | difference(allowed) | length > 0 else none)))))) -%}
+            ('Other containers use this volume.' if (anonymous and users | length > 1) or
+              users | map(attribute='Id') | difference(allowed) | length > 0 else none)))))) -%}
           {%- set recorded_time = timestamp if result.exists else (known[0].created_at if known | length == 1 else none) -%}
           {%- set recorded_marker = marker if result.exists else (known[0].birth_marker | default(none) if known | length == 1 else none) -%}
           {%- set volumes.values = volumes.values + [{'name': result.compose_volume_name, 'created_at': recorded_time,

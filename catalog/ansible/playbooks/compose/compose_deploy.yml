@@ -785,7 +785,8 @@
           when:
             - not birth_volume.value.external | default(false)
             - birth_volume.value.driver | default('local', true) == 'local'
-            - not birth_volume.value.driver_opts | default({}, true)
+            - >-
+              birth_volume.value.driver_opts | default({}, true) in [{}, {'type': '', 'o': '', 'device': ''}]
             - existing | length == 1 and not existing[0].exists
           loop: "{{ compose_native_config.get('volumes', {}) | dict2items }}"
           loop_control:
@@ -874,6 +875,17 @@
         - name: Set the deadline for retrying an unhealthy dependency
           ansible.builtin.set_fact:
             compose_apply_deadline: "{{ now(utc=true).timestamp() + (compose_wait_timeout | default(300) | int) }}"
+
+        - name: Observe existing daemon volume names before Compose can allocate anonymous storage
+          ansible.builtin.command:
+            argv: [docker, volume, ls, --quiet]
+          register: compose_pre_apply_volume_names
+          changed_when: false
+          failed_when: false
+
+        - name: Retain pre-apply project instance identities for anonymous births
+          ansible.builtin.set_fact:
+            compose_pre_apply_instance_ids: "{{ compose_observed_instances | map(attribute='instance.id') | list }}"
 
         - name: Apply the original native Compose project without building or overriding images
           community.docker.docker_compose_v2:
