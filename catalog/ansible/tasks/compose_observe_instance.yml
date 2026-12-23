@@ -125,7 +125,10 @@
       {{ true }}
       {%- else -%}
       {%- set parts = (started_at[:-1] + '.').split('.') -%}
-      {{ parts[0] + '.' + (parts[1] + '000000000')[:9] + 'Z' > compose_startup_cutoff.stdout }}
+      {%- set window = 30 if restart_count > 0 else 5 -%}
+      {%- set cutoff = '%Y-%m-%dT%H:%M:%S' |
+        strftime((compose_startup_clock.stdout | int) - window, utc=true) -%}
+      {{ parts[0] > cutoff or (parts[0] == cutoff and parts[1] | trim('0') | length > 0) }}
       {%- endif -%}
   when: compose_instance_info.exists
   no_log: true
