@@ -15,6 +15,13 @@
 
 - name: Observe project containers and retained native resources
   block:
+    - name: Read the Docker host UTC cutoff for five continuous running seconds
+      ansible.builtin.command:
+        argv: [date, -u, --date=5 seconds ago, '+%Y-%m-%dT%H:%M:%S.%NZ']
+      changed_when: false
+      register: compose_startup_cutoff
+      when: compose_check_startup_stability | default(false)
+
     - name: Require full recorded container identities
       ansible.builtin.assert:
         that: recorded_container is match('^[a-f0-9]{64}$')
@@ -108,13 +115,14 @@
           {%- set good.failed = good.failed + 1 -%}
           {%- endif -%}
           {%- if instance.state in ['exited', 'paused'] -%}{%- set good.stopped = good.stopped + 1 -%}{%- endif -%}
-          {%- if instance.state in ['created', 'restarting'] or instance.health == 'starting' -%}
+          {%- if instance.state in ['created', 'restarting'] or instance.health == 'starting' or row.startup_pending -%}
           {%- set good.starting = good.starting + 1 -%}{%- endif -%}
           {%- if instance.state == 'running' and instance.health == 'healthy' -%}
           {%- set good.healthy = good.healthy + 1 -%}{%- endif -%}
           {%- if (service.condition == 'completed' and instance.state == 'exited' and instance.exit_code == 0) or
             (service.condition == 'healthy' and instance.state == 'running' and instance.health == 'healthy') or
-            (service.condition == 'running' and instance.state == 'running' and instance.health in ['none', 'healthy']) or
+            (service.condition == 'running' and instance.state == 'running' and instance.health in ['none', 'healthy'] and
+              not row.startup_pending) or
             (service.condition in ['running', 'healthy'] and service.allow_completion | default(false) and
               row.restart in ['', 'no'] and instance.state == 'exited' and instance.exit_code == 0 and
               instance.health != 'unhealthy') -%}

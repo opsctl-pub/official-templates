@@ -104,6 +104,7 @@
       {{ compose_observed_instances + [{'instance': compose_instance,
         'service': compose_instance_info.container.Config.Labels.get('com.docker.compose.service', ''),
         'restart': compose_instance_info.container.HostConfig.RestartPolicy.Name | default('no'),
+        'startup_pending': startup_pending,
         'image_volume_targets': (compose_instance_image.images[0].Config.Volumes | default({}, true)).keys() | list,
         'unexpected': ((compose_removal_targets is not none and compose_instance_id not in compose_removal_targets)
           if compose_action == 'remove' else
@@ -111,6 +112,21 @@
           not (compose_allow_new_instances | default(false))) or
           compose_instance_info.container.Config.Labels.get('com.docker.compose.service', '') not in
           (compose_services | map(attribute='name') | list))}] }}
+  vars:
+    started_at: "{{ compose_instance_info.container.State.StartedAt | default(none) }}"
+    restart_count: "{{ compose_instance_info.container.RestartCount | default(none) }}"
+    startup_pending: >-
+      {%- if not (compose_check_startup_stability | default(false)) or
+        compose_instance.state != 'running' or compose_instance.health != 'none' -%}
+      {{ false }}
+      {%- elif restart_count is not integer or restart_count < 0 or started_at is not string or
+        not started_at is match('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$') or
+        started_at.startswith('0001-01-01T00:00:00') -%}
+      {{ true }}
+      {%- else -%}
+      {%- set parts = (started_at[:-1] + '.').split('.') -%}
+      {{ parts[0] + '.' + (parts[1] + '000000000')[:9] + 'Z' > compose_startup_cutoff.stdout }}
+      {%- endif -%}
   when: compose_instance_info.exists
   no_log: true
 

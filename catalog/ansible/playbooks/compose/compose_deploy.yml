@@ -928,6 +928,7 @@
             compose_allow_new_instances: true
             compose_phase: compose:observe
             compose_reason: compose_readiness_timeout
+            compose_observation_complete: false
             compose_ready: false
             compose_wait_deadline: "{{ now(utc=true).timestamp() | int + compose_wait_timeout | default(300) }}"
 
@@ -948,11 +949,12 @@
             label: readiness observation
           when: not compose_ready and now(utc=true).timestamp() | int < compose_wait_deadline
 
-        - name: Require all selected containers to be running or have exited successfully
+        - name: Require all selected containers to have settled or exited successfully
           ansible.builtin.assert:
             that:
               - compose_observation_complete
               - compose_unexpected_containers | length == 0
+              - compose_observed_instances | rejectattr('unexpected') | selectattr('startup_pending') | list | length == 0
               - >-
                 {%- set observed = namespace(complete=true) -%}
                 {%- for service in compose_observed_services -%}
@@ -1044,6 +1046,8 @@
 
         - name: Observe safe partial native facts without rollback or data deletion
           ansible.builtin.include_tasks: ../../tasks/compose_observe.yml
+          vars:
+            compose_check_startup_stability: "{{ compose_phase == 'compose:observe' }}"
 
         - name: Retain failed versus unavailable procedure truth
           ansible.builtin.set_fact:

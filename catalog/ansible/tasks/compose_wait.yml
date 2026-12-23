@@ -1,6 +1,8 @@
 ---
 - name: Observe one finite readiness iteration
   ansible.builtin.include_tasks: compose_observe.yml
+  vars:
+    compose_check_startup_stability: true
   when: not (compose_ready | default(false)) and now(utc=true).timestamp() | int < compose_wait_deadline
 
 - name: Pause between bounded readiness observations
