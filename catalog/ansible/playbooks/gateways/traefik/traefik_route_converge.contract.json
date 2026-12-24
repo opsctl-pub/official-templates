@@ -13,7 +13,9 @@
           "observed_at": "2026-10-16T00:00:00Z",
           "presence": "present",
           "hosts": [
-            "app.example.test"
+            "api.example.test",
+            "app.example.test",
+            "www.example.test"
           ],
           "route_port": null,
           "https": false,
@@ -21,7 +23,10 @@
           "middlewares": [],
           "backends": [],
           "router_name": "deployment-11111111-1111-4111-8111-111111111111@file",
-          "docker_service": "deployment-11111111-1111-4111-8111-111111111111@docker"
+          "docker_service": {
+            "deployment-11111111-1111-4111-8111-111111111111-api@docker": ["api.example.test"],
+            "deployment-11111111-1111-4111-8111-111111111111@docker": ["app.example.test", "www.example.test"]
+          }
         }
       }
     },

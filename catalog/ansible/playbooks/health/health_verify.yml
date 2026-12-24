@@ -107,12 +107,19 @@
               - python3
               - -c
               - "{{ lookup('ansible.builtin.file', '../../scripts/health_verify_http.py', lstrip=false, rstrip=false) }}"
-              - "{{ resolved_health_url }}"
-              - "{{ 'null' if resolved_http_policy == 'response' else resolved_expected_status }}"
+              - "{{ item.health_url }}"
+              - "{{ 'null' if item.http_policy == 'response' else item.expected_status }}"
               - "{{ body_contains | default('') }}"
-              - "{{ health_headers | default({}) | to_json }}"
+              - "{{ item.health_headers | to_json }}"
               - "{{ resolved_health_validate_certs | bool | lower }}"
-              - "{{ resolved_http_policy }}"
+              - "{{ item.http_policy }}"
+          vars:
+            primary_check:
+              health_url: "{{ resolved_health_url }}"
+              health_headers: "{{ health_headers | default({}) }}"
+              expected_status: "{{ resolved_expected_status }}"
+              http_policy: "{{ resolved_http_policy }}"
+          loop: "{{ [primary_check] + (additional_checks | default([])) if resolved_health_mode == 'http' and resolved_health_target_kind != 'docker' else [] }}"
           register: _resp
           changed_when: false
           no_log: true
@@ -125,7 +132,7 @@
           ansible.builtin.set_fact:
             _health_result: >-
               {{ {'status': 200, 'body_match': none, 'error_code': none}
-                 if resolved_health_target_kind == 'docker' else _resp.stdout | from_json }}
+                 if resolved_health_target_kind == 'docker' else _resp.results[0].stdout | from_json }}
           when: resolved_health_mode == 'http'
 
         - name: Report HTTP health check passed
@@ -167,7 +174,8 @@
               {{ {'status': 0, 'body_match': false, 'error_code':
                    (_docker_resp.stdout | default('{}', true) | from_json).get('error_code', 'probe_failed')}
                  if resolved_health_target_kind == 'docker' else
-                 _resp.stdout | default('{"status":0,"body_match":false,"error_code":"probe_failed"}') | from_json }}
+                 (_resp.results | default([]) | selectattr('failed', 'defined') | selectattr('failed') | first).stdout
+                 | default('{"status":0,"body_match":false,"error_code":"probe_failed"}', true) | from_json }}
           when: resolved_health_mode == 'http'
 
         - name: Report HTTP health check failed

@@ -2,6 +2,7 @@
 {% set fixed_backends = traefik_backends | default(resolved_traefik_backends | default([])) %}
 {% set local_docker = docker_backend | default(none) %}
 {% set route_service_key = 'deployment-' ~ deployment_id %}
+{% set grouped = local_docker is sequence and local_docker is not mapping %}
 {% if (effective_route_hosts | length) == 0 and route_host is defined and (route_host | string | length) > 0 %}
 {%   set effective_route_hosts = [route_host] %}
 {% endif %}
@@ -17,8 +18,15 @@ http:
         - deployment-{{ deployment_id }}-https-redirect
       service: noop@internal
 {% endif %}
-    deployment-{{ deployment_id }}:
-      rule: '{% for host in effective_route_hosts %}Host(`{{ host }}`){% if not loop.last %} || {% endif %}{% endfor %}'
+{% set groups = local_docker if grouped else [{'hosts': effective_route_hosts, 'backend': local_docker}] %}
+{% if grouped %}
+{% set groups = groups | selectattr('hosts') | sort(attribute='backend.name') %}
+{% endif %}
+{% for group in groups if group.hosts %}
+{% set member = group.backend %}
+{% set router = member.name ~ '-origin' if grouped and not loop.first else route_service_key %}
+    {{ router }}:
+      rule: '{% for host in group.hosts %}Host(`{{ host }}`){% if not loop.last %} || {% endif %}{% endfor %}'
       priority: 1000
       observability:
         accessLogs: true
@@ -35,7 +43,8 @@ http:
         - {{ middleware }}
 {% endfor %}
 {% endif %}
-      service: {{ local_docker.name ~ '@docker' if local_docker is not none and not fixed_backends else route_service_key }}
+      service: {{ member.name ~ '@docker' if member is not none and not fixed_backends else route_service_key }}
+{% endfor %}
 {% if redirect_http_to_https %}
   middlewares:
     deployment-{{ deployment_id }}-https-redirect:

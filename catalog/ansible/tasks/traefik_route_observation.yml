@@ -104,18 +104,14 @@
             else none
           }}
 
+    - name: Separate the shared redirect from the destination routers
+      set_fact:
+        route_members: >-
+          {{ route_http.routers | dict2items | rejectattr('key', 'equalto', route_key ~ '-http-redirect') | list }}
+
     - name: Read exact managed router and service entries
       set_fact:
-        route_router: >-
-          {{
-            route_config.http.routers.get(route_key)
-            if (
-              route_config is mapping
-              and route_config.http is mapping
-              and route_config.http.routers is mapping
-            )
-            else none
-          }}
+        route_router: "{{ route_http.routers[route_key] }}"
         route_service: >-
           {{
             route_config.http.services.get(route_key)
@@ -129,7 +125,7 @@
 
     - name: Identify the selected backend representation
       set_fact:
-        route_is_docker: "{{ route_router is mapping and route_router.get('service') == route_key + '@docker' }}"
+        route_is_docker: "{{ route_router is mapping and route_router.get('service', '').endswith('@docker') }}"
         route_is_mixed: "{{ route_service is mapping and 'weighted' in route_service }}"
 
     - name: Identify managed HTTP redirect shape
@@ -159,21 +155,36 @@
           }}
       no_log: true
 
-    - name: Read normalized route host candidates
+    - name: Read the complete host groups from native rules
       set_fact:
-        observed_route_hosts: >-
-          {{
-            route_router.rule | regex_findall('`([^`]+)`') | sort
-            if (
-              route_router is mapping
-              and route_router.rule is string
-            )
-            else []
-          }}
+        observed_route_groups: >-
+          {%- set groups = namespace(value={}) -%}
+          {%- for member in route_members -%}
+          {%- set names = member.value.rule | regex_findall('`([^`]+)`') | sort -%}
+          {%- set groups.value = groups.value | combine({member.value.service: names}) -%}
+          {%- endfor -%}
+          {{ groups.value }}
+
+    - name: Collect observed aliases in canonical order
+      set_fact:
+        observed_route_hosts: "{{ observed_route_groups.values() | list | flatten | sort }}"
 
     - name: Set accepted Traefik v3 route matcher pattern
       set_fact:
         route_v3_rule_pattern: '^Host\(`[^`]+`\)(?: \|\| Host\(`[^`]+`\))*$'
+
+    - name: Verify every native destination, matcher and shared gateway setting
+      assert:
+        that:
+          - (route_members | length) == (observed_route_groups | length)
+          - route_is_docker or (route_members | length) == 1
+          - item.value.rule is match(route_v3_rule_pattern)
+          - item.value.service is string
+          - not route_is_docker or item.value.service is match('^' ~ route_key ~ '(?:-[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)?@docker$')
+          - route_key in route_http.routers
+          - item.key == (item.value.service[:-7] ~ '-origin' if route_is_docker and item.value.service != route_router.service else route_key)
+          - "item.value == route_router | combine({'rule': item.value.rule, 'service': item.value.service})"
+      loop: "{{ route_members }}"
 
     - name: Validate exact managed route structure
       assert:
@@ -184,7 +195,7 @@
           - route_config.http.keys() | sort == (['routers'] + (['middlewares'] if route_redirect_present else []) + ([] if route_is_docker else ['services'])) | sort
           - route_config.http.routers is mapping
           - route_is_docker or (route_config.http.services is mapping)
-          - route_config.http.routers.keys() | sort in [[route_key], [route_key, redirect_route_key] | sort]
+          - (route_members | length) > 0 and (route_members | length) <= 100
           - route_is_docker or (route_config.http.services.keys() | sort == ([route_key, route_key ~ '-fixed'] if route_is_mixed else [route_key]))
           - not route_is_mixed or route_service.keys() | list == ['weighted']
           - not route_is_mixed or route_service.weighted is mapping
@@ -200,7 +211,8 @@
           - ('observability' not in route_router) or (route_router.observability is mapping)
           - ('observability' not in route_router) or (route_router.observability.keys() | list == ['accessLogs'])
           - ('observability' not in route_router) or (route_router.observability.accessLogs is sameas true)
-          - route_router.service == route_key + ('@docker' if route_is_docker else '')
+          - route_is_docker or route_router.service == route_key
+          - not route_is_docker or route_router.service[:-7] == observed_route_groups.keys() | map('regex_replace', '@docker$', '') | sort | first
           - route_router.rule is string
           - route_router.rule is match(route_v3_rule_pattern)
           - (observed_route_hosts | length) > 0
@@ -245,7 +257,7 @@
       assert:
         that:
           - route_config.http.keys() | sort == (['routers'] + ([] if route_is_docker else ['services'])) | sort
-          - route_config.http.routers.keys() | list == [route_key]
+          - redirect_route_key not in route_config.http.routers
         fail_msg: "Managed Traefik route is malformed"
       when: not route_redirect_present
 
@@ -254,12 +266,13 @@
         that:
           - route_router.entryPoints == ['websecure']
           - "'tls' in route_router"
-          - route_config.http.routers.keys() | sort == [route_key, redirect_route_key] | sort
+          - redirect_route_key in route_config.http.routers
           - route_config.http.middlewares is mapping
           - route_config.http.middlewares.keys() | list == [redirect_middleware_key]
           - route_config.http.routers[redirect_route_key] is mapping
           - route_config.http.routers[redirect_route_key].keys() | sort == ['entryPoints', 'middlewares', 'priority', 'rule', 'service']
-          - route_config.http.routers[redirect_route_key].rule == route_router.rule
+          - route_config.http.routers[redirect_route_key].rule is match(route_v3_rule_pattern)
+          - route_config.http.routers[redirect_route_key].rule | regex_findall('`([^`]+)`') | sort == observed_route_hosts
           - route_config.http.routers[redirect_route_key].entryPoints == ['web']
           - route_config.http.routers[redirect_route_key].priority == 1000
           - route_config.http.routers[redirect_route_key].service == 'noop@internal'
@@ -284,7 +297,10 @@
       set_fact:
         route_observation_base: "{{ route_observation_base | combine({'docker_service': docker_service}) }}"
       vars:
-        docker_service: "{{ route_service.weighted.services[0].name if route_is_mixed else route_router.service }}"
+        docker_service: >-
+          {{ route_service.weighted.services[0].name if route_is_mixed else
+             route_router.service if route_members | length == 1 and route_router.service == route_key ~ '@docker'
+             else observed_route_groups }}
       when: route_is_docker or route_is_mixed
   rescue:
     - name: Set unknown route observation

@@ -1,7 +1,7 @@
 ---
 # docker_backend accepts real Compose project_name/service or Image container_name.
 # Both use the scoped deployment service, one private network and target_port.
-# A Docker-only file records deployment-UUID@docker and no URL backends.
+# Compose groups carry a scoped Docker service and exact host aliases per listener.
 # withdrawal observes the owned file without requiring a surviving application.
 - name: Converge one same-server Traefik deployment route
   hosts: all
@@ -16,6 +16,16 @@
     resolved_route_hosts: "{{ route_hosts }}"
     resolved_route_middlewares: "{{ route_middlewares | default([], true) }}"
     resolved_traefik_backends: "{{ traefik_backends }}"
+    grouped: "{{ docker_backend | default(none) is sequence and docker_backend is not mapping }}"
+    docker_groups: "{{ docker_backend if grouped else [] }}"
+    selected_groups: "{{ docker_groups | selectattr('hosts') | sort(attribute='backend.name') }}"
+    requested_services: >-
+      {%- set groups = namespace(value={}) -%}
+      {%- for item in selected_groups -%}
+      {%- set groups.value = groups.value | combine({item.backend.name ~ '@docker': item.hosts}) -%}
+      {%- endfor -%}
+      {{ groups.value if grouped and groups.value.keys() | list != [route_key ~ '@docker']
+         else route_key ~ '@docker' if docker_backend | default(none) is not none else none }}
   pre_tasks:
     - name: Skip Traefik route converge in simulate mode
       meta: end_play
@@ -82,7 +92,26 @@
           - docker_backend.network is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
           - docker_backend.target_port is integer
           - docker_backend.target_port == route_port
-      when: docker_backend | default(none) is not none
+      when: docker_backend | default(none) is not none and not grouped
+      no_log: true
+
+    - name: Validate grouped Compose ownership and complete hostname coverage
+      assert:
+        that:
+          - resolved_traefik_backends | length == 0
+          - docker_groups | length <= 100 and selected_groups | length > 0
+          - docker_groups | map(attribute='hosts') | flatten | sort == resolved_route_hosts | sort
+          - docker_groups | map(attribute='backend.name') | unique | length == docker_groups | length
+          - docker_groups | map(attribute='backend.project_name') | unique | length == 1
+          - item.keys() | sort == ['backend', 'hosts']
+          - item.backend.keys() | sort == ['deployment_id', 'name', 'network', 'organization_id', 'project_name', 'service', 'target_port']
+          - item.backend.deployment_id == deployment_id and item.backend.organization_id == org_id
+          - item.backend.name is match('^' ~ route_key ~ '(?:-[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)?$')
+          - item.backend.project_name is match('^[a-z0-9][a-z0-9_-]*$')
+          - item.backend.service is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+          - item.backend.network is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+          - item.backend.target_port is integer and 1 <= item.backend.target_port <= 65535
+      loop: "{{ docker_groups }}"
       no_log: true
 
     - name: Validate normalized route hostnames before mutation
@@ -141,106 +170,86 @@
           vars:
             traefik_discovery_org_id: "{{ org_id }}"
 
-        - name: List all containers carrying this backend ownership
+        - name: List every container carrying this Deployment's backend ownership
           community.docker.docker_host_info:
             containers: true
             containers_all: true
             containers_filters:
               label:
-                - "io.opsctl.http.name={{ route_key }}"
                 - "io.opsctl.http.organization_id={{ org_id }}"
+                - "{{ 'io.opsctl.http.deployment_id=' ~ deployment_id if grouped else 'io.opsctl.http.name=' ~ route_key }}"
           register: route_docker_instances
+          no_log: true
+
+        - name: Read the actual backend configurations
+          community.docker.docker_container_info:
+            name: "{{ item.Id }}"
+          loop: "{{ route_docker_instances.containers }}"
+          register: inspected_members
           no_log: true
 
         - name: Refuse absent or ambiguous backend ownership
           assert:
-            that: route_docker_instances.containers | length == 1
-
-        - name: Read the actual backend configuration
-          community.docker.docker_container_info:
-            name: "{{ route_docker_instances.containers[0].Id }}"
-          register: route_docker_instance
+            that:
+              - route_docker_instances.containers | length == (expected_services | length if grouped else 1)
+              - not grouped or observed_services | sort(case_sensitive=true) == expected_services | sort(case_sensitive=true)
+          vars:
+            expected_services: "{{ docker_groups | map(attribute='backend.service') | unique(case_sensitive=true) | list }}"
+            observed_services: >-
+              {%- set found = namespace(names=[]) -%}
+              {%- for item in inspected_members.results -%}
+              {%- set found.names = found.names + [item.container.Config.Labels.get('com.docker.compose.service')] -%}
+              {%- endfor -%}
+              {{ found.names }}
           no_log: true
 
-        - name: Qualify native backend scope service and private network
+        - name: Qualify each private listener against its complete set of discovery labels
           assert:
             that:
-              - route_docker_instance.exists
-              - route_docker_instance.container.State.Status == 'running'
-              - route_docker_labels.get('io.opsctl.http.managed') == 'true'
-              - route_docker_labels.get('io.opsctl.http.name') == route_key
-              - route_docker_labels.get('io.opsctl.http.organization_id') == org_id
-              - route_docker_labels.get('io.opsctl.http.deployment_id') == deployment_id
-              - route_docker_labels.get('io.opsctl.http.network', '') is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
-              - route_docker_instance.container.NetworkSettings.Networks.keys() | list == [route_docker_labels.get('io.opsctl.http.network')]
-              - route_docker_labels.get('io.opsctl.http.target_port', '') is match('^[1-9][0-9]{0,4}$')
-              - route_docker_labels['io.opsctl.http.target_port'] | int <= 65535
-              - not route_docker_instance.container.NetworkSettings.Ports.get(route_docker_labels['io.opsctl.http.target_port'] + '/tcp')
+              - item.exists and container.State.Status == 'running'
+              - members | length > 0
+              - container.NetworkSettings.Networks.keys() | list == [member.network]
+              - members | map(attribute='network') | unique | list == [member.network]
+              - members | map(attribute='target_port') | map('string') | map('regex_replace', '$', '/tcp') | intersect(published) | length == 0
+              - image or labels.get('com.docker.compose.project') == member.project_name
+              - image or labels.get('com.docker.compose.service') == member.service
+              - not image or labels.get('com.opsctl.managed') == 'true'
+              - not image or labels.get('com.opsctl.org_id') == org_id
+              - not image or labels.get('com.opsctl.deployment_id') == deployment_id
+              - not image or container.Name | regex_replace('^/', '') == member.container_name
+              - not image or not labels.get('com.docker.compose.project')
+              - not image or not labels.get('com.docker.compose.service')
+              - observed_http_labels == expected_http_labels
           vars:
-            route_docker_labels: "{{ route_docker_instance.container.Config.Labels }}"
-
-        - name: Qualify the real Compose member ownership
-          assert:
-            that:
-              - route_docker_labels.get('io.opsctl.http.project_name', '') is match('^[a-z0-9][a-z0-9_-]*$')
-              - route_docker_labels.get('io.opsctl.http.project_name') == route_docker_labels.get('com.docker.compose.project')
-              - route_docker_labels.get('io.opsctl.http.service', '') is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
-              - route_docker_labels.get('io.opsctl.http.service') == route_docker_labels.get('com.docker.compose.service')
-          vars:
-            route_docker_labels: "{{ route_docker_instance.container.Config.Labels }}"
-          when: docker_backend.get('container_name') is none
-
-        - name: Qualify the real Image member ownership
-          assert:
-            that:
-              - route_docker_labels.get('com.opsctl.managed') == 'true'
-              - route_docker_labels.get('com.opsctl.org_id') == org_id
-              - route_docker_labels.get('com.opsctl.deployment_id') == deployment_id
-              - route_docker_instance.container.Name | regex_replace('^/', '') == docker_backend.container_name
-              - route_docker_labels.get('io.opsctl.http.container_name') == docker_backend.container_name
-              - not route_docker_labels.get('com.docker.compose.project')
-              - not route_docker_labels.get('com.docker.compose.service')
-          vars:
-            route_docker_labels: "{{ route_docker_instance.container.Config.Labels }}"
-          when: docker_backend.get('container_name') is not none
-
-        - name: Project only the plain native backend identity
-          set_fact:
-            observed_docker_backend: >-
-              {{ {'name': route_key, 'organization_id': org_id, 'deployment_id': deployment_id,
-                'network': route_docker_labels['io.opsctl.http.network'],
-                'target_port': route_docker_labels['io.opsctl.http.target_port'] | int}
-                | combine({'container_name': route_docker_instance.container.Name | regex_replace('^/', '')}
-                  if docker_backend.get('container_name') is not none else
-                  {'project_name': route_docker_labels['io.opsctl.http.project_name'],
-                   'service': route_docker_labels['io.opsctl.http.service']}) }}
-          vars:
-            route_docker_labels: "{{ route_docker_instance.container.Config.Labels }}"
-
-        - name: Require exact discovery labels with no implicit router authority
-          assert:
-            that: observed_http_labels == expected_http_labels
-          vars:
+            container: "{{ item.container }}"
+            labels: "{{ container.Config.Labels }}"
+            published: "{{ container.NetworkSettings.Ports | dict2items | selectattr('value') | map(attribute='key') | list }}"
+            members: >-
+              {{ docker_groups | map(attribute='backend')
+                 | selectattr('service', 'equalto', labels.get('com.docker.compose.service')) | list
+                 if grouped else [docker_backend] }}
+            member: "{{ members[0] }}"
+            image: "{{ 'container_name' in member }}"
             observed_http_labels: >-
-              {%- set labels = namespace(value={}) -%}
-              {%- for key, value in route_docker_instance.container.Config.Labels.items() -%}
+              {%- set found = namespace(value={}) -%}
+              {%- for key, value in labels.items() -%}
               {%- if key.startswith('io.opsctl.http.') or key.startswith('traefik.') -%}
-              {%- set labels.value = labels.value | combine({key: value}) -%}
-              {%- endif -%}{%- endfor -%}{{ labels.value }}
+              {%- set found.value = found.value | combine({key: value}) -%}
+              {%- endif -%}{%- endfor -%}{{ found.value }}
             expected_http_labels: >-
-              {%- set labels = namespace(value={}) -%}
-              {%- for key, value in observed_docker_backend.items() -%}
-              {%- set labels.value = labels.value | combine({'io.opsctl.http.' + key: value | string}) -%}
+              {%- set wanted = namespace(value={}) -%}
+              {%- for key, value in member.items() if members | length == 1 or key not in ['name', 'target_port'] -%}
+              {%- set wanted.value = wanted.value | combine({'io.opsctl.http.' + key: value | string}) -%}
               {%- endfor -%}
-              {{ labels.value | combine({
-                'io.opsctl.http.managed': 'true', 'traefik.enable': 'true',
-                'traefik.docker.network': observed_docker_backend.network,
-                'traefik.http.services.' + route_key + '.loadbalancer.server.port': observed_docker_backend.target_port | string,
-                'traefik.http.services.' + route_key + '.loadbalancer.server.scheme': 'http'}) }}
-
-        - name: Compare the actual backend to the admitted identity
-          assert:
-            that: observed_docker_backend == docker_backend
+              {%- for listener in members -%}
+              {%- set prefix = 'traefik.http.services.' ~ listener.name ~ '.loadbalancer.server.' -%}
+              {%- set wanted.value = wanted.value | combine({
+                prefix ~ 'port': listener.target_port | string, prefix ~ 'scheme': 'http'}) -%}
+              {%- endfor -%}
+              {{ wanted.value | combine({'io.opsctl.http.managed': 'true', 'traefik.enable': 'true',
+                                          'traefik.docker.network': member.network}) }}
+          loop: "{{ inspected_members.results }}"
+          no_log: true
 
     - name: Emit complete uninstalled route absence without mutation
       debug:
@@ -371,7 +380,30 @@
               - (not redirect_http_to_https) or (staged_route_config.http.routers['deployment-' ~ deployment_id ~ '-http-redirect'].middlewares == [('deployment-' ~ deployment_id ~ '-https-redirect')])
               - "(not redirect_http_to_https) or (staged_route_config.http.middlewares['deployment-' ~ deployment_id ~ '-https-redirect'] == {'redirectScheme': {'scheme': 'https', 'permanent': true}})"
             fail_msg: "Rendered Traefik route is malformed"
-          when: resolved_route_state == 'present'
+          when: resolved_route_state == 'present' and not grouped
+          no_log: true
+
+        - name: Validate all staged Docker destinations as one replacement
+          assert:
+            that:
+              - staged_route_config.keys() | list == ['http']
+              - staged_route_config.http.keys() | sort == (['routers', 'middlewares'] if redirect_http_to_https else ['routers']) | sort
+              - route_key in routers
+              - routers | length == (selected_groups | length) + (1 if redirect_http_to_https else 0)
+              - router.service == item.backend.name ~ '@docker'
+              - router.rule == matcher
+              - router.priority == 1000
+              - router.entryPoints == (['websecure'] if route_https else ['web'])
+              - (router.tls == {}) if route_https else ('tls' not in router)
+              - router.middlewares | default([]) == resolved_route_middlewares
+              - not redirect_http_to_https or routers[route_key ~ '-http-redirect'].rule == redirect_matcher
+          vars:
+            routers: "{{ staged_route_config.http.routers }}"
+            router: "{{ routers[route_key if item.backend.name == selected_groups[0].backend.name else item.backend.name ~ '-origin'] }}"
+            matcher: "{% for host in item.hosts %}Host(`{{ host }}`){% if not loop.last %} || {% endif %}{% endfor %}"
+            redirect_matcher: "{% for host in resolved_route_hosts %}Host(`{{ host }}`){% if not loop.last %} || {% endif %}{% endfor %}"
+          loop: "{{ selected_groups }}"
+          when: grouped
           no_log: true
 
         - name: Atomically activate deployment route
@@ -394,7 +426,7 @@
               - route_observation.presence == resolved_route_state
               - route_observation.hosts == (resolved_route_hosts | sort)
               - route_observation.backends == (resolved_traefik_backends | map(attribute='url') | sort)
-              - route_observation.get('docker_service') == (docker_backend.name + '@docker' if docker_backend | default(none) is not none else none)
+              - route_observation.get('docker_service') == requested_services
               - resolved_route_state == 'absent' or route_observation.route_port == (route_port if resolved_traefik_backends else none)
               - resolved_route_state == 'absent' or route_observation.https == route_https
               - resolved_route_state == 'absent' or route_observation.redirect_http_to_https == redirect_http_to_https

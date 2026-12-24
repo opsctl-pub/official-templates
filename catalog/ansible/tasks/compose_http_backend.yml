@@ -1,0 +1,34 @@
+---
+- name: Verify the actual selected Docker backend before reporting completion
+  no_log: true
+  block:
+    - name: Select all instances of the admitted Compose service
+      community.docker.docker_host_info:
+        containers: true
+        containers_all: true
+        containers_filters:
+          label:
+            - "com.docker.compose.project={{ compose_project_name }}"
+            - "com.docker.compose.service={{ compose_http_service.key }}"
+      register: compose_http_instances
+
+    - name: Refuse missing or ambiguous backend instances
+      ansible.builtin.assert:
+        that: compose_http_instances.containers | length == 1
+
+    - name: Read actual backend labels and network attachment
+      community.docker.docker_container_info:
+        name: "{{ compose_http_instances.containers[0].Id }}"
+      register: compose_http_instance
+
+    - name: Require the exact private managed listeners
+      ansible.builtin.assert:
+        that:
+          - compose_http_instance.exists
+          - compose_http_instance.container.State.Status == 'running'
+          - compose_http_instance.container.Config.Labels | combine(compose_http_service.value) == compose_http_instance.container.Config.Labels
+          - compose_http_instance.container.NetworkSettings.Networks.keys() | list == [backend.network]
+          - not compose_http_instance.container.NetworkSettings.Ports.get((backend.target_port | string) + '/tcp')
+      loop: "{{ compose_http_backends | selectattr('service', 'equalto', compose_http_service.key) | list }}"
+      loop_control:
+        loop_var: backend
