@@ -54,6 +54,12 @@
             TIMEOUT = 23
             OTHER = 24
             ACCOUNT_REGISTERED_UNEXPECTEDLY = 25
+            DNS_PRESENTATION_FAILED = 26
+            DNS_PROPAGATION_TIMEOUT = 27
+            ACME_DNS_FAILED = 28
+            ACME_AUTHORIZATION_FAILED = 29
+            DNS_RECURSIVE_TIMEOUT = 30
+            DNS_AUTHORITATIVE_TIMEOUT = 31
             TAIL_LIMIT = 16 * 1024
             CLIENT_TIMEOUT = 600
             ACME_PROBLEM = re.compile(
@@ -284,10 +290,15 @@
                     if challenge[1] not in hosts:
                         return OTHER
                     error = error[challenge.end():]
-                    if error.startswith((
-                        "dns01: error presenting token (", "dns01: time limit exceeded",
-                    )):
-                        return DNS_CHALLENGE_FAILED
+                    if error.startswith("dns01: error presenting token ("):
+                        return DNS_PRESENTATION_FAILED
+                    if error.startswith("dns01: time limit exceeded"):
+                        detail = error.removeprefix("dns01: time limit exceeded: last error: ")
+                        if detail.startswith(("recursive nameservers: ", "initial recursive nameserver: ")):
+                            return DNS_RECURSIVE_TIMEOUT
+                        if detail.startswith("authoritative nameservers: "):
+                            return DNS_AUTHORITATIVE_TIMEOUT
+                        return DNS_PROPAGATION_TIMEOUT
                     for context in (
                         "invalid challenge: ", "invalid authorization: ",
                         "failed to initiate the challenge: ",
@@ -302,8 +313,10 @@
                     return RATE_LIMITED
                 if problem[1] == "accountDoesNotExist":
                     return ACCOUNT_UNAUTHORIZED
-                if problem[1] == "dns" or (challenge and problem[1] == "unauthorized"):
-                    return DNS_CHALLENGE_FAILED
+                if problem[1] == "dns":
+                    return ACME_DNS_FAILED
+                if challenge and problem[1] == "unauthorized":
+                    return ACME_AUTHORIZATION_FAILED
                 return OTHER
 
 
@@ -317,6 +330,7 @@
                         "HTTPREQ_ENDPOINT": broker_url,
                         "HTTPREQ_USERNAME": "opsctl",
                         "HTTPREQ_PASSWORD_FILE": str(FILES / "broker-password"),
+                        "HTTPREQ_PROPAGATION_TIMEOUT": "120",
                     },
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 ) as client:
@@ -388,8 +402,12 @@
                 except (OSError, ValueError, RuntimeError):
                     rc = ACCOUNT_REGISTERED_UNEXPECTEDLY
                 if rc != 0:
-                    require(rc in {RATE_LIMITED, DNS_CHALLENGE_FAILED, ACCOUNT_UNAUTHORIZED,
-                                   TIMEOUT, OTHER, ACCOUNT_REGISTERED_UNEXPECTEDLY})
+                    require(rc in {
+                        RATE_LIMITED, DNS_CHALLENGE_FAILED, ACCOUNT_UNAUTHORIZED, TIMEOUT, OTHER,
+                        ACCOUNT_REGISTERED_UNEXPECTEDLY, DNS_PRESENTATION_FAILED,
+                        DNS_PROPAGATION_TIMEOUT, ACME_DNS_FAILED, ACME_AUTHORIZATION_FAILED,
+                        DNS_RECURSIVE_TIMEOUT, DNS_AUTHORITATIVE_TIMEOUT,
+                    })
                     require(attempt.resolve(strict=True) == attempt)
                     private_dir(attempt)
                     descriptor = os.open(
@@ -416,7 +434,10 @@
       ansible.builtin.fail:
         msg: >-
           {{ {20: 'rate_limited', 21: 'dns_challenge_failed', 22: 'account_unauthorized',
-              23: 'timeout', 24: 'other', 25: 'account_registered_unexpectedly'}
+              23: 'timeout', 24: 'other', 25: 'account_registered_unexpectedly',
+              26: 'dns_presentation_failed', 27: 'dns_propagation_timeout',
+              28: 'acme_dns_failed', 29: 'acme_authorization_failed',
+              30: 'dns_recursive_timeout', 31: 'dns_authoritative_timeout'}
              .get(issuer_attempt.rc, 'other')
              if issuer_attempt is defined and issuer_attempt.rc is integer else 'other' }}
       when: issuer_attempt is not defined or issuer_attempt.rc is not integer or issuer_attempt.rc != 0
