@@ -5,6 +5,6 @@ baseline_docker_packages:
   - docker.io
 baseline_docker_update_cache: true
 baseline_docker_service_name: docker
-baseline_compose_version: '2.39.4'
+baseline_compose_version: '5.8.1'
 baseline_compose_architecture: x86_64
-baseline_compose_checksum: 'sha256:7af95166a730b87e172d4fc9aefea8725d3c6c7327d59149267b452114ddb7d4'
+baseline_compose_checksum: 'sha256:cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359'
