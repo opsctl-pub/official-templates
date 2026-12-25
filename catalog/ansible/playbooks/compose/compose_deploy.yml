@@ -6,7 +6,7 @@
   vars:
     compose_project_src: "{{ compose_workspace }}/{{ compose_project_directory | default('.') }}"
     compose_http_backends: >-
-      {{ [compose_http_backend] if compose_http_backend is mapping else compose_http_backend | default([], true) }}
+      {{ [compose_http_backend] if compose_http_backend | default(none) is mapping else compose_http_backend | default([], true) }}
   tasks:
     - name: Initialize the bounded native deployment procedure
       ansible.builtin.set_fact:
