@@ -48,6 +48,7 @@
       "com.opsctl.deployment_id": "{{ app_deployment_id }}"
     final_label_map: "{{ opsctl_label_map }}"
     deploy_host_ports: []
+    port_conflict_entries: []
     health_strategy: "running"
     source_replacement_removed: false
     source_replacement_recheck_complete: false
