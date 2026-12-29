@@ -22,10 +22,10 @@ variable "opsctl_server" {
     })
     simulate = bool
   })
-  nullable = false
+  default = null
 
   validation {
-    condition = (
+    condition = var.opsctl_server == null ? !var.protection_present : (
       var.opsctl_server.ssh_port >= 1 && var.opsctl_server.ssh_port <= 65535 &&
       floor(var.opsctl_server.ssh_port) == var.opsctl_server.ssh_port &&
       length(var.opsctl_server.tags) <= 128 &&
@@ -40,7 +40,7 @@ variable "opsctl_server" {
         contains(["tcp", "udp"], rule.protocol) && rule.port >= 1 && rule.port <= 65535 && floor(rule.port) == rule.port
       ])
     )
-    error_message = "Server creation requires bounded ports, tags and private peers."
+    error_message = "Server creation requires bounded ports, tags and private peers. Omitting creation input requires protection to be disabled."
   }
 }
 

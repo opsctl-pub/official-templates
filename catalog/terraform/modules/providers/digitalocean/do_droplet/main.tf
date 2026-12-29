@@ -17,7 +17,7 @@ provider "digitalocean" {
 locals {
   creation   = var.opsctl_server
   options    = try(local.creation.provider_config.do, {})
-  lookup_key = var.compute_present && !local.creation.simulate && local.creation.ssh_key.registered_id == ""
+  lookup_key = local.creation == null ? false : var.compute_present && !local.creation.simulate && local.creation.ssh_key.registered_id == ""
   networks   = try(values(local.creation.networks), [])
   vpc_uuid   = length(local.networks) == 0 ? null : local.networks[0].network_id
 }
@@ -31,17 +31,17 @@ data "digitalocean_ssh_keys" "existing" {
 }
 
 data "digitalocean_vpc" "selected" {
-  count = var.compute_present && !local.creation.simulate && local.vpc_uuid != null ? 1 : 0
+  count = local.creation == null ? 0 : (var.compute_present && !local.creation.simulate && local.vpc_uuid != null ? 1 : 0)
   id    = local.vpc_uuid
 }
 
 resource "digitalocean_droplet" "server" {
   count = var.compute_present ? 1 : 0
 
-  name   = local.creation.name
-  region = local.creation.region
-  size   = local.creation.size
-  image  = local.creation.image
+  name   = try(local.creation.name, null)
+  region = try(local.creation.region, null)
+  size   = try(local.creation.size, null)
+  image  = try(local.creation.image, null)
 
   # Enable monitoring and backups based on variables
   monitoring = try(local.options.enable_monitoring, false)
@@ -50,19 +50,19 @@ resource "digitalocean_droplet" "server" {
   vpc_uuid   = local.vpc_uuid
 
   # Add SSH keys if provided
-  ssh_keys = local.creation.simulate ? [] : (local.lookup_key ? [one(data.digitalocean_ssh_keys.existing[0].ssh_keys).id] : [local.creation.ssh_key.registered_id])
+  ssh_keys = local.creation == null ? null : local.creation.simulate ? [] : (local.lookup_key ? [one(data.digitalocean_ssh_keys.existing[0].ssh_keys).id] : [local.creation.ssh_key.registered_id])
 
   # User data for cloud-init (optional)
-  user_data = local.creation.ssh_port == 22 ? (local.creation.user_data != "" ? local.creation.user_data : null) : templatefile(
+  user_data = local.creation == null ? null : local.creation.ssh_port == 22 ? (local.creation.user_data != "" ? local.creation.user_data : null) : templatefile(
     "${path.module}/../../../ssh/cloud-init.yaml.tftpl", { ssh_port = local.creation.ssh_port }
   )
 
   # Tags
-  tags = local.creation.tags
+  tags = try(local.creation.tags, null)
 
   lifecycle {
     precondition {
-      condition = local.creation.simulate || local.vpc_uuid == null ? true : try(
+      condition = local.creation == null ? true : local.creation.simulate || local.vpc_uuid == null ? true : try(
         data.digitalocean_vpc.selected[0].id == local.vpc_uuid &&
         data.digitalocean_vpc.selected[0].region == local.creation.region &&
         alltrue([for network in local.networks :
@@ -90,14 +90,14 @@ resource "digitalocean_droplet" "server" {
     }
 
     precondition {
-      condition = local.creation.ssh_port == 22 || (
+      condition = local.creation == null ? true : local.creation.ssh_port == 22 || (
         local.creation.user_data == "" && contains(["ubuntu-22.04", "ubuntu-24.04"], local.creation.ssh_bootstrap_profile)
       )
       error_message = "Nondefault SSH requires a qualified image and no custom user_data."
     }
 
     precondition {
-      condition     = local.creation.name != "" && local.creation.region != "" && local.creation.size != "" && local.creation.image != ""
+      condition     = local.creation == null ? true : local.creation.name != "" && local.creation.region != "" && local.creation.size != "" && local.creation.image != ""
       error_message = "Creation requires name, region, size, and image."
     }
   }
