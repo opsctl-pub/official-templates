@@ -19,7 +19,7 @@
         quiet: true
         fail_msg: other
 
-    - name: Issue once using a prequalified native account
+    - name: Issue using a prequalified native account
       no_log: true
       diff: false
       register: issuer_attempt
@@ -40,7 +40,7 @@
             import stat
             import subprocess
             import sys
-            from time import monotonic
+            from time import monotonic, sleep
             from urllib.parse import urlsplit
 
             FILES = Path("/var/run/opsctl/file-secret")
@@ -62,6 +62,13 @@
             DNS_AUTHORITATIVE_TIMEOUT = 31
             TAIL_LIMIT = 16 * 1024
             CLIENT_TIMEOUT = 600
+            DOWNLOAD_RETRY_DELAY = 3
+            RETRY_CERTIFICATE_DOWNLOAD = -1
+            CERTIFICATE_DOWNLOAD = (
+                r"acme: error: 404 :: POST :: https://[A-Za-z0-9.-]+(?::[0-9]+)?"
+                r"/acme/cert/[A-Za-z0-9._~%-]+"
+                r" :: urn:ietf:params:acme:error:malformed :: Certificate not found"
+            )
             ACME_PROBLEM = re.compile(
                 r"acme: error: [0-9]{1,3}(?: :: [A-Z]+ :: [^\s]+)?"
                 r" :: urn:ietf:params:acme:error:([A-Za-z]+) :: "
@@ -267,7 +274,18 @@
                             require(stream.write(content) == len(content))
 
 
-            def native_failure(tail, hosts):
+            def certificate_download_failure(error, hosts):
+                if re.fullmatch(CERTIFICATE_DOWNLOAD, error):
+                    return True
+                domain = "(?:" + "|".join(map(re.escape, hosts)) + ")"
+                return re.fullmatch(
+                    rf"certificates: one or more domains had a problem: \[{domain}: "
+                    rf"({CERTIFICATE_DOWNLOAD})\](?: \[{domain}: \1\])*",
+                    error,
+                ) is not None
+
+
+            def native_failure(tail, hosts, rc):
                 # Only the final JSON fatal record and pinned error prefixes are signals.
                 if not tail.endswith(b"\n"):
                     return OTHER
@@ -279,9 +297,16 @@
                 if not isinstance(record, dict) or record.get("level") != "ERROR":
                     return OTHER
                 error = record.get("error")
-                prefix = "obtain certificate: "
                 if record.get("msg") != "Error" or not isinstance(error, str):
                     return OTHER
+                context, _, detail = error.partition(": ")
+                if (
+                    rc == 1 and (start or len(tail) < TAIL_LIMIT)
+                    and context in ("obtain certificate", "renew certificate")
+                    and certificate_download_failure(detail, hosts)
+                ):
+                    return RETRY_CERTIFICATE_DOWNLOAD
+                prefix = "obtain certificate: "
                 if not error.startswith(prefix):
                     return OTHER
                 error = error[len(prefix):]
@@ -320,9 +345,8 @@
                 return OTHER
 
 
-            def run_client(args, attempt, broker_url, hosts):
+            def run_client(args, attempt, broker_url, hosts, deadline):
                 tail = bytearray()
-                deadline = monotonic() + CLIENT_TIMEOUT
                 with subprocess.Popen(
                     args, cwd=attempt,
                     env={
@@ -360,7 +384,7 @@
                             client.wait()
                 if rc == 0:
                     return 0
-                return native_failure(tail, hosts)
+                return native_failure(tail, hosts, rc)
 
 
             def issue():
@@ -396,11 +420,21 @@
                 ]
                 for host in hosts:
                     args.extend(("--domains", host))
-                rc = run_client(args, workspace, request["broker_url"], hosts)
-                try:
-                    require_unchanged_account(workspace, namespace, account_id, metadata, key)
-                except (OSError, ValueError, RuntimeError):
-                    rc = ACCOUNT_REGISTERED_UNEXPECTEDLY
+                deadline = monotonic() + CLIENT_TIMEOUT
+                for number in range(2):
+                    rc = run_client(args, workspace, request["broker_url"], hosts, deadline)
+                    try:
+                        require_unchanged_account(workspace, namespace, account_id, metadata, key)
+                    except (OSError, ValueError, RuntimeError):
+                        rc = ACCOUNT_REGISTERED_UNEXPECTEDLY
+                    if rc != RETRY_CERTIFICATE_DOWNLOAD:
+                        break
+                    rc = OTHER
+                    if number or monotonic() + DOWNLOAD_RETRY_DELAY >= deadline:
+                        break
+                    sleep(DOWNLOAD_RETRY_DELAY)
+                    if monotonic() >= deadline:
+                        break
                 if rc != 0:
                     require(rc in {
                         RATE_LIMITED, DNS_CHALLENGE_FAILED, ACCOUNT_UNAUTHORIZED, TIMEOUT, OTHER,

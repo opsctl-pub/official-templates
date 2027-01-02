@@ -23,16 +23,18 @@ route_installed=false
 route_stage="$route.${work##*/}"
 cleanup_failed=false
 
+remove_client() {
+    local client
+    read -r client < "$work/client.id" || true
+    [[ "${client:-}" =~ ^[a-f0-9]{64}$ ]] &&
+        timeout "$1" docker rm -f -- "$client" >/dev/null 2>&1
+}
+
 cleanup() {
     status=$?
     trap - EXIT
     if [ -f "$work/client.id" ]; then
-        read -r client < "$work/client.id" || true
-        if [[ "${client:-}" =~ ^[a-f0-9]{64}$ ]]; then
-            timeout 15s docker rm -f -- "$client" >/dev/null 2>&1 || cleanup_failed=true
-        else
-            cleanup_failed=true
-        fi
+        remove_client 15s || cleanup_failed=true
     fi
     if "$route_installed"; then
         if cmp -s -- "$state/challenge.yml" "$route" && [ ! -L "$route" ]; then
@@ -65,6 +67,56 @@ mark_failure_phase() {
         [ -f "$work/failure" ] && [ "$(stat -c '%u:%a:%h' -- "$work/failure" 2>/dev/null)" = "0:600:1" ] || return 0
     fi
     { printf '%s\n' "$1" > "$work/failure"; } 2>/dev/null || true
+}
+
+certificate_download_failed() {
+    python3 - "$work/client.log" "$hosts" <<'PY'
+import json
+import re
+import sys
+
+with open(sys.argv[1], "rb") as log:
+    log.seek(0, 2)
+    offset = max(0, log.tell() - 16 * 1024)
+    log.seek(offset)
+    tail = log.read()
+start = tail.rfind(b"\n", 0, len(tail) - 1) + 1
+if not tail.endswith(b"\n") or (offset and not start):
+    sys.exit(1)
+record = re.fullmatch(
+    rb'time=\S+ level=ERROR msg=Error error=(".*")\n', tail[start:]
+)
+if not record:
+    sys.exit(1)
+try:
+    error = json.loads(record[1])
+except ValueError:
+    sys.exit(1)
+context, _, detail = error.partition(": ")
+if context not in ("obtain certificate", "renew certificate"):
+    sys.exit(1)
+problem = (
+    r"acme: error: 404 :: POST :: https://[A-Za-z0-9.-]+(?::[0-9]+)?"
+    r"/acme/cert/[A-Za-z0-9._~%-]+"
+    r" :: urn:ietf:params:acme:error:malformed :: Certificate not found"
+)
+domain = "(?:" + "|".join(map(re.escape, json.loads(sys.argv[2]))) + ")"
+wrapped = (
+    rf"certificates: one or more domains had a problem: \[{domain}: "
+    rf"({problem})\](?: \[{domain}: \1\])*"
+)
+sys.exit(0 if re.fullmatch(problem, detail) or re.fullmatch(wrapped, detail) else 1)
+PY
+}
+
+client_clock() {
+    local uptime
+    read -r uptime _ < /proc/uptime
+    printf '%d' "$((10#${uptime/./}))"
+}
+
+client_duration() {
+    printf '%d.%02ds' "$(($1 / 100))" "$(($1 % 100))"
 }
 
 mark_failure_phase setup
@@ -128,12 +180,29 @@ if [ "$action" != issue ]; then lego_args+=(--reuse-key --no-random-sleep); fi
 if [ "$action" = renew ]; then lego_args+=(--renew-force); fi
 if [ "$action" = due ]; then lego_args+=(--renew-days 30); fi
 mark_failure_phase client
-if timeout --signal=TERM --kill-after=5s 600s docker "${docker_args[@]}" \
-    goacme/lego@sha256:1944e8c36055beec47c7de6f15202b41128be75eea0ffa257f0c14d93c5155fd \
-    "${lego_args[@]}" > "$work/client.log" 2>&1; then
+run_client() {
+    timeout --signal=TERM --kill-after=5s "$1" docker "${docker_args[@]}" \
+        goacme/lego@sha256:1944e8c36055beec47c7de6f15202b41128be75eea0ffa257f0c14d93c5155fd \
+        "${lego_args[@]}" > "$work/client.log" 2>&1
+}
+
+client_deadline=$(($(client_clock) + 60000))
+if run_client 600s; then
     :
 else
-    exit "$?"
+    status=$?
+    [ "$status" -eq 1 ] && certificate_download_failed 2>/dev/null || exit "$status"
+    # Reserve the three-second delay and the existing five-second termination grace.
+    cleanup_budget=$((client_deadline - $(client_clock) - 800))
+    [ "$cleanup_budget" -gt 0 ] || exit "$status"
+    [ "$cleanup_budget" -le 1500 ] || cleanup_budget=1500
+    [ -f "$work/client.id" ] && remove_client "$(client_duration "$cleanup_budget")" || exit "$status"
+    rm -- "$work/client.id"
+    [ "$((client_deadline - $(client_clock)))" -gt 800 ] || exit "$status"
+    sleep 3
+    remaining=$((client_deadline - $(client_clock) - 500))
+    [ "$remaining" -gt 0 ] || exit "$status"
+    run_client "$(client_duration "$remaining")"
 fi
 
 mark_failure_phase publication
