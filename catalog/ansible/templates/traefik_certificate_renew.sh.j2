@@ -84,7 +84,8 @@ start = tail.rfind(b"\n", 0, len(tail) - 1) + 1
 if not tail.endswith(b"\n") or (offset and not start):
     sys.exit(1)
 record = re.fullmatch(
-    rb'time=\S+ level=ERROR msg=Error error=(".*")\n', tail[start:]
+    rb'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})'
+    rb' ERROR Error error=(".*")\n', tail[start:]
 )
 if not record:
     sys.exit(1)
